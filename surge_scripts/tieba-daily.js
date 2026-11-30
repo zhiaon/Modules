@@ -3,7 +3,7 @@
   'use strict';
   var ROOT = 'https://tieba.baidu.com';
   var NS = 'surge.tieba.daily.v1.';
-  var PATH = { login: '/dc/common/tbs', list: '/mo/q/newmoindex', sign: '/sign/add' };
+  var PATH = { list: '/mo/q/newmoindex', sign: '/sign/add' };
   var fields = ['BDUSS', 'BDUSS_BFESS'];
   var MAX_BOARDS = 40;
   var PAUSE = 1250;
@@ -161,12 +161,16 @@
     if (old && old.until > now()) throw fail('busy');
     var token = now().toString(36) + '-' + Math.random().toString(36).slice(2);
     write('guard', { v: 1, token: token, until: now() + 92000 });
+    function ownsLease() {
+      var current = read('guard', null);
+      return current && current.token === token && safeNumber(current.until) && current.until > now();
+    }
+    function check() { if (!ownsLease()) throw fail('busy'); }
     return wait(70).then(function () {
-      var check = read('guard', null);
-      if (!check || check.token !== token || check.until <= now()) throw fail('busy');
+      check();
       return {
-        check: function () { var x = read('guard', null); if (!x || x.token !== token || x.until <= now()) throw fail('busy'); },
-        release: function () { var x = read('guard', null); if (x && x.token === token) write('guard', { v: 1, token: '', until: 0 }); }
+        check: check,
+        release: function () { if (ownsLease()) write('guard', { v: 1, token: '', until: 0 }); }
       };
     });
   }
@@ -187,7 +191,8 @@
     if (changed) { c.updated = now(); c.invalid = false; write('session', c); }
     return changed;
   }
-  function http(method, path, body, deadline, mutating, allowRenew) {
+  function http(method, path, body, deadline, allowRenew, guard) {
+    if (guard) guard.check();
     var left = Math.floor((deadline - now()) / 1000);
     if (left < 2) return Promise.reject(fail('budget'));
     var options = {
@@ -211,6 +216,8 @@
           if (code === 429) return finish(reject, fail('rate'));
           if (code >= 500) return finish(reject, fail('server'));
           if (code < 200 || code >= 300) return finish(reject, fail('http'));
+          if (settled) return;
+          if (guard) { try { guard.check(); } catch (e) { return finish(reject, e); } }
           if (allowRenew) { try { renewSession(response.headers); } catch (e) {} }
           if (typeof data !== 'string' || data.length > 1000000) return finish(reject, fail('schema'));
           var value;
@@ -229,65 +236,71 @@
     Object.keys(details || {}).forEach(function (k) { var v = details[k]; if (/^[a-zA-Z][a-zA-Z0-9_]{0,31}$/.test(k) && (typeof v === 'string' || typeof v === 'boolean' || safeNumber(v))) clean[k] = v; });
     return { v: 1, status: status, message: message, at: now(), details: clean };
   }
+  function indexData(j) {
+    if (j.no !== 0 || !plain(j.data)) throw fail('schema');
+    var data = j.data, uid = data.uid;
+    if (uid === 0 || uid === '0') throw fail('expired');
+    if (!(safeNumber(uid) && uid > 0) && !(typeof uid === 'string' && /^[0-9]+$/.test(uid) && /[1-9]/.test(uid))) throw fail('schema');
+    if (typeof data.tbs !== 'string' || !/^[a-zA-Z0-9]{8,128}$/.test(data.tbs) || !Array.isArray(data.like_forum)) throw fail('schema');
+    return data;
+  }
   function run(cfg, automatic) {
-    var s = status(), today = day(now());
-    if (automatic) {
-      if (!cfg.auto) return Promise.resolve(result('skipped', '自动签到已关闭', {}));
-      if (s.autoDay === today) return Promise.resolve(result('skipped', MSG.skipped, {}));
-      if (hm(now()) !== cfg.time) return Promise.resolve(result('skipped', '未到设定时间', { time: cfg.time }));
-      // Reserve the automatic attempt before authenticated traffic. A failed attempt is not blindly retried today.
-      s.autoDay = today;
-    }
-    if (s.running) return Promise.reject(fail('busy'));
-    s.running = true; s.lastStart = now(); write('status', s);
-    var deadline = now() + BUDGET, guard = null, c = null;
+    if (automatic && !cfg.auto) return Promise.resolve(result('skipped', '自动签到已关闭', {}));
+    if (automatic && hm(now()) !== cfg.time) return Promise.resolve(result('skipped', '未到设定时间', { time: cfg.time }));
+    var deadline = now() + BUDGET, guard = null, c = null, started = false;
     function finish(r) {
+      guard.check();
       var latest = status(); latest.running = false; latest.last = r; latest.history.push(r);
       latest.history = latest.history.filter(function (x) { return x && safeNumber(x.at) && x.at >= now() - 30 * 86400000; }).slice(-120);
-      write('status', latest); return r;
+      guard.check(); write('status', latest); return r;
     }
     return lock().then(function (g) {
-      guard = g; guard.check(); c = session();
+      guard = g; guard.check();
+      var s = status(), t = now(), today = day(t);
+      if (automatic) {
+        if (s.autoDay === today) return result('skipped', MSG.skipped, {});
+        if (hm(t) !== cfg.time) return result('skipped', '未到设定时间', { time: cfg.time });
+        // Reserve the automatic attempt before authenticated traffic. A failed attempt is not blindly retried today.
+        s.autoDay = today;
+      }
+      // The lease, not a leftover running flag, controls admission.
+      s.running = true; s.lastStart = t; guard.check(); write('status', s); started = true;
+      c = session();
       if (!c) return finish(result('skipped', MSG.missing, {}));
-      return http('GET', PATH.login, null, deadline, false, cfg.capture).then(function (j) {
+      return http('GET', PATH.list, null, deadline, cfg.capture, guard).then(function (j) {
         guard.check();
-        if (j.is_login === 0 || j.is_login === '0') throw fail('expired');
-        if ((j.is_login !== 1 && j.is_login !== '1') || typeof j.tbs !== 'string' || !/^[a-zA-Z0-9]{8,128}$/.test(j.tbs)) throw fail('schema');
-        return http('GET', PATH.list, null, deadline, false, cfg.capture).then(function (list) {
-          guard.check();
-          if (!plain(list.data) || !Array.isArray(list.data.like_forum)) throw fail('schema');
-          var boards = list.data.like_forum, selected = [], seen = {};
-          if (boards.length > MAX_BOARDS) throw fail('scope');
-          boards.forEach(function (b) {
-            if (!plain(b) || typeof b.forum_name !== 'string' || !b.forum_name || b.forum_name.length > 80 || [0, 1, '0', '1'].indexOf(b.is_sign) < 0 || own(seen, b.forum_name)) throw fail('schema');
-            seen[b.forum_name] = true;
-            if (String(b.is_sign) !== '1') selected.push(b);
-          });
-          if (!selected.length) return finish(result('already', MSG.already, { observed: boards.length, unsigned: 0, completeCatalogue: false }));
-          var signed = 0, already = 0, failed = 0, stopped = false;
-          function one(i) {
-            guard.check();
-            if (i >= selected.length) {
-              if (failed) return finish(result('failed', MSG.failed, { observed: boards.length, signed: signed, already: already, failed: failed, completeCatalogue: false }));
-              return finish(result(signed ? 'success' : 'already', signed ? MSG.signed : MSG.already, { observed: boards.length, signed: signed, already: already, failed: 0, completeCatalogue: false }));
-            }
-            if (now() + 5000 >= deadline) throw fail('budget');
-            if (stopped) { failed++; return one(i + 1); }
-            return (i ? wait(PAUSE) : Promise.resolve()).then(function () {
-              guard.check();
-              return http('POST', PATH.sign, form({ ie: 'utf-8', kw: selected[i].forum_name, tbs: j.tbs }), deadline, true, cfg.capture).then(function (reply) {
-                guard.check();
-                if (reply.no === 0) signed++;
-                else if (reply.no === 1101) already++;
-                else { failed++; stopped = true; }
-                return one(i + 1);
-              });
-            });
-          }
-          return one(0);
+        var data = indexData(j), boards = data.like_forum, selected = [], seen = {};
+        if (boards.length > MAX_BOARDS) throw fail('scope');
+        boards.forEach(function (b) {
+          if (!plain(b) || typeof b.forum_name !== 'string' || !b.forum_name || b.forum_name.length > 80 || [0, 1, '0', '1'].indexOf(b.is_sign) < 0 || own(seen, b.forum_name)) throw fail('schema');
+          seen[b.forum_name] = true;
+          if (String(b.is_sign) !== '1') selected.push(b);
         });
+        if (!selected.length) return finish(result('already', MSG.already, { observed: boards.length, unsigned: 0, completeCatalogue: false }));
+        var signed = 0, already = 0, failed = 0, stopped = false;
+        function one(i) {
+          guard.check();
+          if (i >= selected.length) {
+            if (failed) return finish(result('failed', MSG.failed, { observed: boards.length, signed: signed, already: already, failed: failed, completeCatalogue: false }));
+            return finish(result(signed ? 'success' : 'already', signed ? MSG.signed : MSG.already, { observed: boards.length, signed: signed, already: already, failed: 0, completeCatalogue: false }));
+          }
+          if (now() + 5000 >= deadline) throw fail('budget');
+          if (stopped) { failed++; return one(i + 1); }
+          return (i ? wait(PAUSE) : Promise.resolve()).then(function () {
+            return http('POST', PATH.sign, form({ ie: 'utf-8', kw: selected[i].forum_name, tbs: data.tbs }), deadline, cfg.capture, guard).then(function (reply) {
+              guard.check();
+              if (reply.no === 0) signed++;
+              else if (reply.no === 1101) already++;
+              else { failed++; stopped = true; }
+              return one(i + 1);
+            });
+          });
+        }
+        return one(0);
       });
     }).catch(function (e) {
+      if (!started) throw e;
+      guard.check();
       var k = e && e.k && own(MSG, e.k) ? e.k : 'failed';
       if (k === 'expired' && c) { c.invalid = true; write('session', c); }
       return finish(result(k === 'expired' ? 'expired' : 'failed', MSG[k], {}));
@@ -296,22 +309,23 @@
       return r;
     }, function (e) {
       if (guard) guard.release();
-      var k = e && e.k && own(MSG, e.k) ? e.k : 'failed';
-      return finish(result(k === 'expired' ? 'expired' : 'failed', MSG[k], {}));
+      throw e;
     });
   }
   function panel(cfg) {
     var s = status(), c = null;
     try { c = session(); } catch (e) { c = null; }
-    var lines = ['百度贴吧签到', '版本 V1.0.0', '', '会话：' + (c && !c.invalid ? '已绑定' : '未绑定'), '自动签到：' + (cfg.auto ? '开启' : '关闭'), '自动抓取Cookie：' + (cfg.capture ? '开启' : '关闭'), '签到时间：' + cfg.time, '最近执行：' + (s.last ? s.last.message + ' · ' + hm(s.last.at) : '暂无记录'), '今日自动：' + (s.autoDay === day(now()) ? '已执行' : '待执行'), '', '手动入口：TB立即签到 / TB绑定贴吧会话', '注意：列表仅代表接口返回的可见范围，不等同于全部关注贴吧。'];
+    var lines = ['百度贴吧签到', '版本 V1.0.1', '', '会话：' + (c && !c.invalid ? '已绑定' : '未绑定'), '自动签到：' + (cfg.auto ? '开启' : '关闭'), '自动抓取Cookie：' + (cfg.capture ? '开启' : '关闭'), '签到时间：' + cfg.time, '最近执行：' + (s.last ? s.last.message + ' · ' + hm(s.last.at) : '暂无记录'), '今日自动：' + (s.autoDay === day(now()) ? '已执行' : '待执行'), '', '手动入口：TB立即签到 / TB绑定贴吧会话', '注意：列表仅代表接口返回的可见范围，不等同于全部关注贴吧。'];
     return { title: '百度贴吧签到', content: lines.join('\n'), icon: 'checkmark.circle.fill', 'icon-color': '3B82F6' };
   }
   function bind(cfg) {
     if (typeof $trigger === 'undefined' || $trigger !== 'intent' || typeof $intent === 'undefined' || typeof $intent.parameter !== 'string') throw fail('invalid');
     var c = parseCookie($intent.parameter); write('session', c);
-    return http('GET', PATH.login, null, now() + 12000, false, cfg.capture).then(function (j) {
-      if (j.is_login === 0 || j.is_login === '0') { c.invalid = true; write('session', c); throw fail('expired'); }
-      if ((j.is_login !== 1 && j.is_login !== '1') || typeof j.tbs !== 'string' || !/^[a-zA-Z0-9]{8,128}$/.test(j.tbs)) throw fail('schema');
+    return http('GET', PATH.list, null, now() + 12000, cfg.capture).then(function (j) {
+      try { indexData(j); } catch (e) {
+        if (e.k === 'expired') { c.invalid = true; write('session', c); }
+        throw e;
+      }
       return { title: '百度贴吧签到', content: '贴吧会话已保存并通过登录检查。' };
     }).catch(function (e) {
       var k = e && e.k && own(MSG, e.k) ? e.k : 'failed';
@@ -337,8 +351,18 @@
       if (action === 'panel') { done(panel(cfg)); return; }
       if (action === 'bind') { bind(cfg).then(done).catch(function (e) { done({ title: '百度贴吧签到', content: MSG[e.k] || MSG.failed, style: 'error' }); }); return; }
       if (action === 'forget') { done(forget()); return; }
-      run(cfg, action === 'auto').then(function (r) { if (r.status === 'success') notify(r); done({}); }).catch(function (e) { done({ title: '百度贴吧签到', content: MSG[e.k] || MSG.failed, style: 'error' }); });
-    } catch (e) { done({ title: '百度贴吧签到', content: MSG[e.k] || MSG.failed, style: 'error' }); }
+      run(cfg, action === 'auto').then(function (r) {
+        if (r.status === 'success') notify(r);
+        if (action === 'auto') { done({}); return; }
+        var receipt = { title: '百度贴吧签到', content: r.message };
+        if (r.status !== 'success' && r.status !== 'already') receipt.style = 'error';
+        done(receipt);
+      }).catch(onError);
+    } catch (e) { onError(e); }
+    function onError(e) {
+      if (action === 'auto') { done({}); return; }
+      done({ title: '百度贴吧签到', content: MSG[e.k] || MSG.failed, style: 'error' });
+    }
   }
   main();
 }());
