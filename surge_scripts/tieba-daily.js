@@ -191,7 +191,7 @@
     if (changed) { c.updated = now(); c.invalid = false; write('session', c); }
     return changed;
   }
-  function http(method, path, body, deadline, allowRenew, guard) {
+  function http(method, path, body, deadline, allowRenew, guard, onSend) {
     if (guard) guard.check();
     var left = Math.floor((deadline - now()) / 1000);
     if (left < 2) return Promise.reject(fail('budget'));
@@ -205,6 +205,7 @@
       function finish(fn, value) { if (settled) return; settled = true; fn(value); }
       var timer = setTimeout(function () { finish(reject, fail('timeout')); }, (options.timeout + 1) * 1000);
       try {
+        if (onSend) onSend();
         $httpClient[method.toLowerCase()](options, function (error, response, data) {
           if (typeof clearTimeout === 'function') clearTimeout(timer);
           if (error) return finish(reject, fail('network'));
@@ -247,7 +248,7 @@
   function run(cfg, automatic) {
     if (automatic && !cfg.auto) return Promise.resolve(result('skipped', '自动签到已关闭', {}));
     if (automatic && hm(now()) !== cfg.time) return Promise.resolve(result('skipped', '未到设定时间', { time: cfg.time }));
-    var deadline = now() + BUDGET, guard = null, c = null, started = false;
+    var deadline = now() + BUDGET, guard = null, c = null, started = false, progress = null, inFlight = false;
     function finish(r) {
       guard.check();
       var latest = status(); latest.running = false; latest.last = r; latest.history.push(r);
@@ -276,22 +277,25 @@
           seen[b.forum_name] = true;
           if (String(b.is_sign) !== '1') selected.push(b);
         });
-        if (!selected.length) return finish(result('already', MSG.already, { observed: boards.length, unsigned: 0, completeCatalogue: false }));
-        var signed = 0, already = 0, failed = 0, stopped = false;
+        progress = { observed: boards.length, signed: 0, already: boards.length - selected.length, failed: 0, unattempted: selected.length, completeCatalogue: false };
+        if (!selected.length) return finish(result('already', MSG.already, progress));
+        var stopped = false;
         function one(i) {
           guard.check();
-          if (i >= selected.length) {
-            if (failed) return finish(result('failed', MSG.failed, { observed: boards.length, signed: signed, already: already, failed: failed, completeCatalogue: false }));
-            return finish(result(signed ? 'success' : 'already', signed ? MSG.signed : MSG.already, { observed: boards.length, signed: signed, already: already, failed: 0, completeCatalogue: false }));
+          if (i >= selected.length || stopped) {
+            if (progress.failed) return finish(result('failed', MSG.failed, progress));
+            return finish(result(progress.signed ? 'success' : 'already', progress.signed ? MSG.signed : MSG.already, progress));
           }
           if (now() + 5000 >= deadline) throw fail('budget');
-          if (stopped) { failed++; return one(i + 1); }
           return (i ? wait(PAUSE) : Promise.resolve()).then(function () {
-            return http('POST', PATH.sign, form({ ie: 'utf-8', kw: selected[i].forum_name, tbs: data.tbs }), deadline, cfg.capture, guard).then(function (reply) {
+            return http('POST', PATH.sign, form({ ie: 'utf-8', kw: selected[i].forum_name, tbs: data.tbs }), deadline, cfg.capture, guard, function () {
+              progress.unattempted--; inFlight = true;
+            }).then(function (reply) {
               guard.check();
-              if (reply.no === 0) signed++;
-              else if (reply.no === 1101) already++;
-              else { failed++; stopped = true; }
+              if (reply.no === 0) progress.signed++;
+              else if (reply.no === 1101) progress.already++;
+              else { progress.failed++; stopped = true; }
+              inFlight = false;
               return one(i + 1);
             });
           });
@@ -302,8 +306,9 @@
       if (!started) throw e;
       guard.check();
       var k = e && e.k && own(MSG, e.k) ? e.k : 'failed';
+      if (progress && inFlight) { progress.failed++; inFlight = false; }
       if (k === 'expired' && c) { c.invalid = true; write('session', c); }
-      return finish(result(k === 'expired' ? 'expired' : 'failed', MSG[k], {}));
+      return finish(result(k === 'expired' ? 'expired' : 'failed', MSG[k], progress || {}));
     }).then(function (r) {
       if (guard) guard.release();
       return r;
@@ -315,7 +320,7 @@
   function panel(cfg) {
     var s = status(), c = null;
     try { c = session(); } catch (e) { c = null; }
-    var lines = ['百度贴吧签到', '版本 V1.0.1', '', '会话：' + (c && !c.invalid ? '已绑定' : '未绑定'), '自动签到：' + (cfg.auto ? '开启' : '关闭'), '自动抓取Cookie：' + (cfg.capture ? '开启' : '关闭'), '签到时间：' + cfg.time, '最近执行：' + (s.last ? s.last.message + ' · ' + hm(s.last.at) : '暂无记录'), '今日自动：' + (s.autoDay === day(now()) ? '已执行' : '待执行'), '', '手动入口：TB立即签到 / TB绑定贴吧会话', '注意：列表仅代表接口返回的可见范围，不等同于全部关注贴吧。'];
+    var lines = ['百度贴吧签到', '版本 V1.0.4', '', '会话：' + (c && !c.invalid ? '已绑定' : '未绑定'), '自动签到：' + (cfg.auto ? '开启' : '关闭'), '自动抓取Cookie：' + (cfg.capture ? '开启' : '关闭'), '签到时间：' + cfg.time, '最近执行：' + (s.last ? s.last.message + ' · ' + hm(s.last.at) : '暂无记录'), '今日自动：' + (s.autoDay === day(now()) ? '已执行' : '待执行'), '', '手动入口：TB立即签到 / TB绑定贴吧会话', '注意：列表仅代表接口返回的可见范围，不等同于全部关注贴吧。'];
     return { title: '百度贴吧签到', content: lines.join('\n'), icon: 'checkmark.circle.fill', 'icon-color': '3B82F6' };
   }
   function bind(cfg) {
@@ -334,13 +339,26 @@
   }
   function forget() { write('session', null); return { title: '百度贴吧签到', content: '贴吧会话已清除。' }; }
   function notify(r) {
-    if (!r || r.status !== 'success') return;
-    try { $notification.post('百度贴吧签到', '签到成功', '新签到 ' + (r.details.signed || 0) + ' 个贴吧。'); } catch (e) {}
+    if (!r) return;
+    var details = r.details || {}, subtitle, body;
+    if (r.status === 'success') subtitle = '签到成功';
+    else if (r.status === 'already') subtitle = '签到成功（已签）';
+    else if (r.status === 'failed' || r.status === 'expired' || (r.status === 'skipped' && r.message === MSG.missing)) subtitle = '签到失败';
+    else return;
+    function count(k) { return safeNumber(details[k]) ? details[k] : 0; }
+    body = '签到成功' + count('signed') + '个\n失败' + count('failed') + '个';
+    if (count('already')) body += '\n已签到' + count('already') + '个';
+    if (count('unattempted')) body += '\n未执行' + count('unattempted') + '个';
+    if (r.status !== 'success' && r.status !== 'already') {
+      body += '\n原因：' + (Object.keys(MSG).some(function (k) { return MSG[k] === r.message; }) ? r.message : MSG.failed);
+      if (!safeNumber(details.observed)) body += '\n待签到数量未确认';
+    }
+    try { $notification.post('百度贴吧签到', subtitle, body); } catch (e) {}
   }
   var finished = false;
   function done(value) { if (finished) return; finished = true; $done(value || {}); }
   function main() {
-    var cfg, action;
+    var cfg, action = typeof $argument === 'string' ? $argument.split('|')[0] : '';
     try {
       cfg = args(typeof $argument === 'undefined' ? '' : $argument); action = cfg.action;
       if (action === 'capture') {
@@ -352,7 +370,7 @@
       if (action === 'bind') { bind(cfg).then(done).catch(function (e) { done({ title: '百度贴吧签到', content: MSG[e.k] || MSG.failed, style: 'error' }); }); return; }
       if (action === 'forget') { done(forget()); return; }
       run(cfg, action === 'auto').then(function (r) {
-        if (r.status === 'success') notify(r);
+        notify(r);
         if (action === 'auto') { done({}); return; }
         var receipt = { title: '百度贴吧签到', content: r.message };
         if (r.status !== 'success' && r.status !== 'already') receipt.style = 'error';
@@ -360,8 +378,10 @@
       }).catch(onError);
     } catch (e) { onError(e); }
     function onError(e) {
+      var k = e && e.k && own(MSG, e.k) ? e.k : 'failed';
+      if (action === 'auto' || action === 'manual') notify(result('failed', MSG[k], {}));
       if (action === 'auto') { done({}); return; }
-      done({ title: '百度贴吧签到', content: MSG[e.k] || MSG.failed, style: 'error' });
+      done({ title: '百度贴吧签到', content: MSG[k], style: 'error' });
     }
   }
   main();
