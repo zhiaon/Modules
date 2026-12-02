@@ -320,7 +320,7 @@
   function panel(cfg) {
     var s = status(), c = null;
     try { c = session(); } catch (e) { c = null; }
-    var lines = ['百度贴吧签到', '版本 V1.0.4', '', '会话：' + (c && !c.invalid ? '已绑定' : '未绑定'), '自动签到：' + (cfg.auto ? '开启' : '关闭'), '自动抓取Cookie：' + (cfg.capture ? '开启' : '关闭'), '签到时间：' + cfg.time, '最近执行：' + (s.last ? s.last.message + ' · ' + hm(s.last.at) : '暂无记录'), '今日自动：' + (s.autoDay === day(now()) ? '已执行' : '待执行'), '', '手动入口：TB立即签到 / TB绑定贴吧会话', '注意：列表仅代表接口返回的可见范围，不等同于全部关注贴吧。'];
+    var lines = ['百度贴吧签到', '版本 V1.0.5', '', '会话：' + (c && !c.invalid ? '已绑定' : '未绑定'), '自动签到：' + (cfg.auto ? '开启' : '关闭'), '自动抓取Cookie：' + (cfg.capture ? '开启' : '关闭'), '签到时间：' + cfg.time, '最近执行：' + (s.last ? s.last.message + ' · ' + hm(s.last.at) : '暂无记录'), '今日自动：' + (s.autoDay === day(now()) ? '已执行' : '待执行'), '', '手动入口：TB立即签到 / TB绑定贴吧会话', '注意：列表仅代表接口返回的可见范围，不等同于全部关注贴吧。'];
     return { title: '百度贴吧签到', content: lines.join('\n'), icon: 'checkmark.circle.fill', 'icon-color': '3B82F6' };
   }
   function bind(cfg) {
@@ -340,11 +340,9 @@
   function forget() { write('session', null); return { title: '百度贴吧签到', content: '贴吧会话已清除。' }; }
   function notify(r) {
     if (!r) return;
-    var details = r.details || {}, subtitle, body;
-    if (r.status === 'success') subtitle = '签到成功';
-    else if (r.status === 'already') subtitle = '签到成功（已签）';
-    else if (r.status === 'failed' || r.status === 'expired' || (r.status === 'skipped' && r.message === MSG.missing)) subtitle = '签到失败';
-    else return;
+    var details = r.details || {}, body;
+    var known = r.status === 'success' || r.status === 'already' || r.status === 'failed' || r.status === 'expired' || (r.status === 'skipped' && r.message === MSG.missing);
+    if (!known) return;
     function count(k) { return safeNumber(details[k]) ? details[k] : 0; }
     body = '签到成功' + count('signed') + '个\n失败' + count('failed') + '个';
     if (count('already')) body += '\n已签到' + count('already') + '个';
@@ -353,7 +351,7 @@
       body += '\n原因：' + (Object.keys(MSG).some(function (k) { return MSG[k] === r.message; }) ? r.message : MSG.failed);
       if (!safeNumber(details.observed)) body += '\n待签到数量未确认';
     }
-    try { $notification.post('百度贴吧签到', subtitle, body); } catch (e) {}
+    try { $notification.post('百度贴吧签到', '', body); } catch (e) {}
   }
   var finished = false;
   function done(value) { if (finished) return; finished = true; $done(value || {}); }
