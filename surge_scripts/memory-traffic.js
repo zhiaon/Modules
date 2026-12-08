@@ -1,7 +1,9 @@
-// 功能参考：mickeu 的 Memory Traffic 面板。此版本使用 Surge 内置只读 MCP。
+// 功能参考：mickeu 的 Memory Traffic 面板。v2.2.0；Surge 内置 MCP 只读。
+// 进入面板时检查刷新（间隔10秒）；7 秒截止；不保存流量历史或配置原文。
 (function () {
     'use strict';
 
+    var panelVersion = 'v2.2.0';
     var policyCacheKey = 'zhiaon.memory-traffic.policy.v1';
     var policyGenerationKey = policyCacheKey + '.generation';
     var policyCacheTtl = 5 * 60 * 1000;
@@ -137,7 +139,7 @@
             }
             if (error) return setPanel('tunnel', null, '运行状态' + error);
             if (!isObject(runtime.tailscale)) return setPanel('tunnel', null, '策略运行状态暂不可用');
-            setPanel('tunnel', { data: runtime.tailscale });
+            setPanel('tunnel', { data: runtime.tailscale, policy: policy });
         });
     }
 
@@ -159,17 +161,22 @@
         var seconds = Math.floor(value), days = Math.floor(seconds / 86400);
         var hours = Math.floor(seconds / 3600) % 24, minutes = Math.floor(seconds / 60) % 60;
         return (days ? days + ' 天 ' : '') + (hours || days ? hours + ' 小时 ' : '')
-            + (hours || days || minutes ? minutes + ' 分钟' : seconds % 60 + ' 秒');
+            + (hours || days || minutes ? minutes + ' 分 ' : '') + seconds % 60 + ' 秒';
+    }
+
+    function interfaceNames(traffic) {
+        var counters = traffic && traffic.interface;
+        return isObject(counters) ? Object.keys(counters).filter(function (name) {
+            return !/^lo\d*$/i.test(name);
+        }) : [];
     }
 
     function interfaceTotal(traffic, field) {
-        var counters = traffic && traffic.interface;
-        if (!isObject(counters)) return null;
-        var names = Object.keys(counters).filter(function (name) { return !/^lo\d*$/i.test(name); });
+        var names = interfaceNames(traffic);
         if (!names.length) return null;
         var total = 0;
         for (var i = 0; i < names.length; i++) {
-            var row = counters[names[i]];
+            var row = traffic.interface[names[i]];
             var value = isObject(row) ? number(row[field]) : null;
             if (value === null) return null;
             total += value;
@@ -188,9 +195,10 @@
 
     function pathKind(peer) {
         var route = label(peer.status).toLowerCase();
+        // DERP metadata alone does not establish the current path.
         if (route === 'direct') return '直连';
-        if (/^(?:relay|relayed|derp)$/.test(route) || (number(peer.derpRegionID) || 0) > 0
-                || label(peer.derpRegionCode)) return '中继';
+        if (/^(?:relay|relayed|derp)$/.test(route)) return '中继';
+        if (/^peer[-_ ]relay$/.test(route)) return 'Peer Relay';
         return '未知';
     }
 
@@ -210,21 +218,30 @@
         return [name, suffix && '#' + suffix].filter(Boolean).join(' ') || '—';
     }
 
+    function activity(value) {
+        // Numeric lastActivityAgo has no verified unit; do not invent seconds.
+        if (typeof value !== 'string') return '—';
+        var text = label(value, 32);
+        return /\d\s*(?:ms\b|s\b|secs?\b|seconds?\b|m\b|mins?\b|minutes?\b|h\b|hrs?\b|hours?\b|d\b|days?\b|毫秒|秒|分钟|分|小时|时|天)/i.test(text) ? text : '—';
+    }
+
     function shortPeer(peer, ts, kind) {
         var name = label(label(peer.name, 128).split('.')[0], 24) || '未命名设备';
-        var prefix = kind === '直连' ? '● ' : '○ ';
-        var info = [prefix + kind, name];
+        var info = [(kind === '直连' ? '● ' : '○ ') + kind, name];
         if (kind === '中继' && (peer.derpRegionCode || peer.derpRegionID)) {
             info.push(region(peer.derpRegionCode, peer.derpRegionCode ? null : peer.derpRegionID));
         }
         var latency = number(peer.latencyMs);
-        if (latency > 0) {
-            info.push(Math.round(latency) + ' ms');
-        } else if (kind === '中继' && number(peer.derpRegionID) > 0) {
+        if (latency !== null) {
+            info.push(latency + ' ms');
+        } else {
             var map = ts.netcheck && ts.netcheck.regionLatencyMs;
-            var probe = map && number(map[String(peer.derpRegionID)]);
-            if (probe > 0) info.push('DERP 探测 ' + Math.round(probe) + ' ms');
+            var probe = kind === '中继' && number(peer.derpRegionID) > 0 && isObject(map)
+                ? number(map[String(peer.derpRegionID)]) : null;
+            info.push(probe !== null ? 'DERP探测 ' + probe + ' ms' : '延迟 —');
         }
+        var recent = activity(peer.lastActivityAgo);
+        if (recent !== '—') info.push('最近活动 ' + recent);
         return info.join(' · ');
     }
 
@@ -238,12 +255,20 @@
         if (!ts) return ['Tailscale · ' + (tunnel ? tunnel.note : '状态暂不可用')];
 
         var stage = label(ts.controlStage);
-        var lines = ['Tailscale · ' + (label(ts.state) || '状态未知') + (stage ? ' · ' + stage : '')];
-        lines.push('本机：' + (label(ts.selfIPv4) || label(ts.selfIPv6) || '—'));
+        var lines = ['状态：' + (label(ts.state) || '状态未知') + (stage ? ' · ' + stage : '')];
+        lines.push('策略：' + (label(tunnel.policy) || '—'));
+        lines.push('IPv4：' + (label(ts.selfIPv4) || '—'));
+        if (label(ts.selfIPv6, 64)) lines.push('IPv6：' + label(ts.selfIPv6, 64));
         var derp = Array.isArray(ts.derpConnections) ? ts.derpConnections : null;
-        var connected = derp ? derp.filter(function (item) { return item && item.connected === true; }).length : null;
+        var connected = 0, disconnected = 0;
+        if (derp) derp.forEach(function (item) {
+            if (item && item.connected === true) connected++;
+            if (item && item.connected === false) disconnected++;
+        });
         lines.push('DERP：' + region(ts.homeDERPRegionCode, ts.homeDERPRegionID)
-            + (derp ? ' · ' + connected + '/' + derp.length + ' 已连' : ''));
+            + (derp ? ' · 已连 ' + connected + '/' + derp.length + ' · 未连 ' + disconnected
+                + ' · 未知 ' + (derp.length - connected - disconnected) : ' · 连接 —'));
+        // No verified per-region keys in derpConnections: do not guess their names.
         var exit = ts.exitNode || {};
         var exitStatus = label(exit.status);
         var who = label(exit.selector);
@@ -252,30 +277,59 @@
         lines.push('出口：' + exitLabel + (exitStatus && exitStatus !== 'disabled' ? ' · ' + exitStatus : ''));
         lines.push('连接：TCP ' + count(ts.activeTCPConnections) + ' / UDP ' + count(ts.activeUDPConnections));
 
-        if (!Array.isArray(ts.peers)) return lines.concat('设备：—');
-        var peers = ts.peers.filter(function (peer) { return peer && typeof peer === 'object'; });
+        if (!Array.isArray(ts.peers)) return lines.concat('设备：在线 — / 离线 — / 未知 —');
+        var peers = ts.peers.filter(isObject);
         var online = peers.filter(function (peer) { return peer.online === true || peer.online === 1; });
-        var direct = 0, relay = 0;
+        var offline = peers.filter(function (peer) { return peer.online === false || peer.online === 0; });
+        var direct = 0, relay = 0, peerRelay = 0;
         online.forEach(function (peer) {
             var kind = pathKind(peer);
             if (kind === '直连') direct++;
             if (kind === '中继') relay++;
+            if (kind === 'Peer Relay') peerRelay++;
         });
-        var unknown = online.length - direct - relay;
-        lines.push('设备：' + online.length + '/' + peers.length + ' 在线 · 直连 ' + direct + ' / 中继 ' + relay
-            + (unknown ? ' / 未知 ' + unknown : ''));
+        var unknown = online.length - direct - relay - peerRelay;
+        lines.push('设备：在线 ' + online.length + ' / 离线 ' + offline.length + ' / 未知 '
+            + (peers.length - online.length - offline.length) + ' · 共 ' + peers.length);
+        lines.push('在线路由：直连 ' + direct + ' / 中继 ' + relay
+            + (peerRelay ? ' / Peer Relay ' + peerRelay : '') + ' / 未知 ' + unknown);
         online.sort(function (a, b) {
             var aAge = number(a.lastActivityAgo), bAge = number(b.lastActivityAgo);
             return (aAge === null ? Infinity : aAge) - (bAge === null ? Infinity : bAge) || 0;
         });
         online.slice(0, 6).forEach(function (peer) { lines.push(shortPeer(peer, ts, pathKind(peer))); });
         if (online.length > 6) lines.push('另有 ' + (online.length - 6) + ' 台在线');
+        if (offline.length) lines.push('离线：' + offline.slice(0, 3).map(function (peer) {
+            return label(label(peer.name, 128).split('.')[0], 24) || '未命名设备';
+        }).join('、') + (offline.length > 3 ? '；另有 ' + (offline.length - 3) + ' 台离线' : ''));
         return lines;
     }
 
     function issue(section, incomplete) {
         if (!Object.prototype.hasOwnProperty.call(panels, section)) return '读取超时';
         return errors[section] || (incomplete ? '数据缺失' : '');
+    }
+
+    function timestamp(value) {
+        var date = new Date(value);
+        if (!isFinite(date.getTime())) return '—';
+        function pad(n) { return n < 10 ? '0' + n : String(n); }
+        return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+            + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+    }
+
+    function interfaceLines(traffic) {
+        var names = interfaceNames(traffic);
+        if (!names.length) return ['接口明细：—'];
+        var lines = [];
+        names.slice(0, 3).forEach(function (name) {
+            var row = isObject(traffic.interface[name]) ? traffic.interface[name] : {};
+            lines.push(label(name, 24) + ' · ↓ ' + speed(number(row.inCurrentSpeed))
+                + '  ↑ ' + speed(number(row.outCurrentSpeed)));
+            lines.push('  计数：↓ ' + size(number(row.in)) + '  ↑ ' + size(number(row.out)));
+        });
+        if (names.length > 3) lines.push('另有 ' + (names.length - 3) + ' 个接口未展开（已计入合计）');
+        return lines;
     }
 
     function render() {
@@ -288,33 +342,40 @@
         var downSpeed = interfaceTotal(panels.traffic, 'inCurrentSpeed');
         var upSpeed = interfaceTotal(panels.traffic, 'outCurrentSpeed');
         var hasStats = [memory, uptime, down, up, downSpeed, upSpeed].some(function (n) { return n !== null; });
-        var used = memory !== null && label(status.system).toLowerCase() === 'ios'
-            ? Math.min(10, Math.round(10 * memory / iosReference)) : null;
-        var bar = used === null ? '' : '  ' + '▮'.repeat(used) + '▯'.repeat(10 - used);
+        var used = memory === null ? null : Math.min(10, Math.round(10 * memory / iosReference));
+        var bar = used === null ? '—' : '▮'.repeat(used) + '▯'.repeat(10 - used);
+        var now = Date.now();
         var lines = [
-            '内存：' + size(memory) + bar,
+            '【运行状态】',
+            '内存：' + size(memory),
+            '参考条：' + bar + '（50 MiB 仅参考刻度，非上限）',
             '运行：' + duration(uptime),
-            '速率：↓ ' + speed(downSpeed) + '  ↑ ' + speed(upSpeed),
-            '接口累计：↓ ' + size(down) + '  ↑ ' + size(up)
+            '启动（估算）：' + (uptime === null ? '—' : timestamp(now - uptime * 1000))
         ];
         var performanceIssue = issue('performance', memory === null || uptime === null);
         var trafficIssue = issue('traffic', [down, up, downSpeed, upSpeed].some(function (n) { return n === null; }));
         if (performanceIssue) lines.push('性能：' + performanceIssue);
+        lines.push('', '【接口流量】',
+            '速率合计：↓ ' + speed(downSpeed) + '  ↑ ' + speed(upSpeed),
+            '接口计数合计：↓ ' + size(down) + '  ↑ ' + size(up));
         if (trafficIssue) lines.push('流量：' + trafficIssue);
+        lines.push('统计：非回环接口合计，含虚拟接口');
+        lines = lines.concat(interfaceLines(panels.traffic));
         if (!hasStats && errors.performance === '无响应' && errors.traffic === '无响应') {
             lines.push('请检查 Surge MCP 是否已开启');
         }
         var tunnelIssue = Object.prototype.hasOwnProperty.call(panels, 'tunnel')
             ? errors.tunnel : tunnelPhase + '超时';
-        lines = lines.concat('', tunnelLines(tunnelIssue ? { note: tunnelIssue } : panels.tunnel));
-        var version = label(status.version), build = label(status.build);
+        lines = lines.concat('', '【Tailscale】', tunnelLines(tunnelIssue ? { note: tunnelIssue } : panels.tunnel));
+        var version = label(status.version), build = label(status.build), system = label(status.system);
         var statusIssue = issue('status', !version);
-        if (version || statusIssue) lines.push('');
-        if (version) lines.push('Surge ' + version + (build ? ' · Build ' + build : ''));
+        lines.push('', '【版本/更新时间】');
+        lines.push('Surge ' + (version || '—') + (build ? ' · Build ' + build : '') + (system ? ' · ' + system : ''));
         if (statusIssue) lines.push('版本：' + statusIssue);
+        lines.push('面板 ' + panelVersion + ' · 更新 ' + timestamp(now) + '（本机时间）');
+        lines.push('进入面板时检查刷新（间隔10秒） · 读取截止 7 秒');
         var partial = performanceIssue || trafficIssue || statusIssue || tunnelIssue;
         $done({ title: title, content: lines.join('\n'),
-            style: hasStats ? 'info' : 'error',
             icon: partial || !hasStats ? 'exclamationmark.triangle.fill' : 'speedometer',
             'icon-color': !hasStats ? '#FF3B30' : partial ? '#FF9500' : '#4A90E2' });
     }
