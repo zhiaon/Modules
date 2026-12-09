@@ -2,7 +2,7 @@
 
 /* source: lib/utils.js */
 /* Checkin Center V1.0.0 — no runtime dependencies. */
-var CC = { version: '1.0.0', prefix: 'checkin.center.v1.', ids: ['tieba','bilibili','smzdm'], adapters: {} };
+var CC = { version: '1.0.3', prefix: 'checkin.center.v1.', ids: ['tieba','bilibili','smzdm'], adapters: {} };
 (function(C){
   C.now = function(){ return Date.now(); };
   C.pad = function(n){return ('0'+n).slice(-2);};
@@ -21,7 +21,7 @@ var CC = { version: '1.0.0', prefix: 'checkin.center.v1.', ids: ['tieba','bilibi
     network:'网络或DNS请求失败',timeout:'请求超时；有副作用请求未盲目重试',http401:'HTTP 401：登录状态失效',
     http403:'HTTP 403：访问受限，已停止',http429:'HTTP 429：请求受限，已停止',http5xx:'平台服务器暂时异常',
     redirect:'平台返回重定向，已阻止凭据继续转发',http:'HTTP响应异常',json:'响应不是预期JSON',schema:'平台响应结构变化，未认定成功',
-    risk:'平台要求安全验证或请求过快，已停止',busy:'已有任务正在运行，请勿重复触发',lost:'执行权已变化，已停止',
+    risk:'平台要求安全验证或请求过快，已停止',retired:'平台签到活动已下线，未执行签到',busy:'已有任务正在运行，请勿重复触发',lost:'执行权已变化，已停止',
     budget:'任务时间预算不足，已停止后续请求',changed:'Cookie在任务中更新，已停止本次执行',
     disabled:'平台已停用',auto_off:'自动签到已关闭',not_due:'尚未到签到时间',auto_done:'今天已预约或执行过自动任务',
     minute:'同一分钟内已触发过该平台，请稍后再试',storage:'本地存储异常或写入失败，已停止',config:'配置格式或取值无效',
@@ -73,11 +73,31 @@ var CC = { version: '1.0.0', prefix: 'checkin.center.v1.', ids: ['tieba','bilibi
     if(!Array.isArray(s.history)||!s.daily||typeof s.daily!=='object'||Array.isArray(s.daily)||typeof s.total!=='number'||s.total<0)throw C.error('storage');
     return s;
   };
+  // 本机已安装的 B站签到脚本保存的登录态（单一只读回退源，不写回）
+  var LOCAL_CRED='bili_ck_v1';
+  function digest(text){
+    var h=2166136261,i;text=String(text);
+    for(i=0;i<text.length;i++){h^=text.charCodeAt(i);h=(h*16777619)>>>0;}
+    return ('00000000'+h.toString(16)).slice(-8);
+  }
+  function localCredential(){
+    var raw=null;
+    try{raw=$persistentStore.read(LOCAL_CRED);}catch(e){return null;}
+    if(!raw)return null;
+    var o=null;try{o=JSON.parse(raw);}catch(e){return null;}
+    if(!o||typeof o.cookie!=='string'||!o.cookie)return null;
+    return {v:1,cookie:o.cookie,revision:'local-'+digest(o.cookie),
+      capturedAt:C.safeNumber(o.at)!==null?new Date(o.at*1000).toISOString():null,
+      source:'local',status:'captured',validatedAt:null};
+  }
   C.readCredential=function(id){
     var c=C.storage.read('cred.'+id,null);
+    // 未手动写入过、或此前存的就是复用来的登录态时，跟随本机 B站模块的登录态
+    if(id==='bilibili'&&(!c||c.source==='local')){var m=localCredential();if(m)return m;}
     if(c&&(typeof c.cookie!=='string'||typeof c.revision!=='string'||typeof c.status!=='string'))throw C.error('storage');
     return c;
   };
+  C.localCredential=localCredential;
   C.lease={
     acquire:async function(seconds){
       var before=C.storage.read('lease.dispatch',null);
@@ -147,7 +167,7 @@ var CC = { version: '1.0.0', prefix: 'checkin.center.v1.', ids: ['tieba','bilibi
 (function(C){
   C.platforms={
     tieba:{name:'百度贴吧',captureHosts:['tieba.baidu.com'],requestHosts:['tieba.baidu.com'],required:['BDUSS'],allowed:['BDUSS','BDUSS_BFESS'],level:'显式清单 · 待账号验证'},
-    bilibili:{name:'哔哩哔哩',captureHosts:['www.bilibili.com','api.bilibili.com','live.bilibili.com','api.live.bilibili.com'],requestHosts:['api.bilibili.com','api.live.bilibili.com'],required:['SESSDATA','bili_jct','DedeUserID'],allowed:['SESSDATA','bili_jct','DedeUserID'],level:'直播每日签到 · 待账号验证'},
+    bilibili:{name:'哔哩哔哩',captureHosts:['www.bilibili.com','api.bilibili.com','live.bilibili.com','api.live.bilibili.com'],requestHosts:['api.bilibili.com','api.live.bilibili.com'],required:['SESSDATA','bili_jct','DedeUserID'],allowed:['SESSDATA','bili_jct','DedeUserID'],level:'直播签到已下线 · 仅汇报每日任务'},
     smzdm:{name:'什么值得买',captureHosts:['zhiyou.smzdm.com'],requestHosts:['zhiyou.smzdm.com'],required:['sess'],allowed:['sess'],level:'接口待核实 · 暂不支持'}
   };
   C.parseCookie=function(id,text){
@@ -174,7 +194,7 @@ var CC = { version: '1.0.0', prefix: 'checkin.center.v1.', ids: ['tieba','bilibi
     try{return {captured:true,changed:C.saveCookie(id,headers[keys[0]],'capture'),platform:id};}
     catch(e){if(e.cc==='incomplete')return {captured:false};throw e;}
   };
-  C.cookieLabel=function(c){return !c?'未获取':({captured:'已获取 · 待验证',valid:'有效',suspect:'可能失效',expired:'已失效',validation_failed:'验证失败',absent:'未获取'})[c.status]||'验证失败';};
+  C.cookieLabel=function(c){return !c?'未获取':(c.source==='local'?(c.status==='valid'?'本机 B站 模块 · 已验证':'本机 B站 模块 · 待验证'):({captured:'已获取 · 待验证',valid:'有效',suspect:'可能失效',expired:'已失效',validation_failed:'验证失败',absent:'未获取'})[c.status]||'验证失败');};
 })(CC);
 
 
@@ -297,7 +317,23 @@ var CC = { version: '1.0.0', prefix: 'checkin.center.v1.', ids: ['tieba','bilibi
 (function(C){
   var id='bilibili';
   function code(j){return typeof j.code==='number'?j.code:null;}
-  var adapter={id:id,name:'哔哩哔哩 · 直播每日签到',
+  function retiredMessage(j){return !!(j&&typeof j.message==='string'&&/下线|已结束|不可用|不支持/.test(j.message));}
+  // 只读：每日任务完成情况（登录/观看/投币/分享），不做任何写操作
+  async function taskDetails(ctx){
+    if(ctx._biliTasks)return ctx._biliTasks;
+    var d={};
+    try{
+      var t=await ctx.request('GET','https://api.bilibili.com/x/member/web/exp/reward',
+        {readOnly:true,headers:{Referer:'https://account.bilibili.com/account/home'}});
+      if(code(t)===0&&t.data&&typeof t.data==='object'){
+        d.task_login=t.data.login===true;d.task_watch=t.data.watch===true;
+        d.task_coin=(C.safeNumber(t.data.coins)!==null?t.data.coins:0)>0;d.task_share=t.data.share===true;
+      }
+    }catch(e){d={};}
+    ctx._biliTasks=d;return d;
+  }
+  function withTasks(target,src){Object.keys(src||{}).forEach(function(k){target[k]=src[k];});return target;}
+  var adapter={id:id,name:'哔哩哔哩 · 每日任务',
     checkLogin:async function(ctx){
       var j=await ctx.request('GET','https://api.bilibili.com/x/web-interface/nav',{readOnly:true});
       if(code(j)===-101||(code(j)===0&&j.data&&j.data.isLogin===false))return C.result(id,'expired','expired');
@@ -312,6 +348,7 @@ var CC = { version: '1.0.0', prefix: 'checkin.center.v1.', ids: ['tieba','bilibi
       ctx._biliChecked=j.data.status===1;
       var d={checked:ctx._biliChecked};
       ['hadSignDays','allDays'].forEach(function(k){if(C.safeNumber(j.data[k])!==null)d[k]=j.data[k];});
+      withTasks(d,await taskDetails(ctx));
       return C.result(id,ctx._biliChecked?'already':'skipped',ctx._biliChecked?'already':'status',d);
     },
     checkin:async function(ctx){
@@ -322,6 +359,7 @@ var CC = { version: '1.0.0', prefix: 'checkin.center.v1.', ids: ['tieba','bilibi
       var j=await ctx.request('GET','https://api.live.bilibili.com/xlive/web-ucenter/v1/sign/DoSign',{readOnly:false,headers:{Referer:'https://live.bilibili.com/'}});
       if(code(j)===-101)return C.result(id,'expired','expired');
       if(code(j)===1011040)return C.result(id,'already','already');
+      if(retiredMessage(j))return C.result(id,'skipped','retired',withTasks({},ctx._biliTasks||{}));
       if(code(j)!==0)return C.result(id,'failed','risk');
       if(!j.data||typeof j.data.text!=='string'||!j.data.text.trim())return C.result(id,'failed','schema');
       // Do not persist the raw text, account identity, or parse rewards out of prose.
@@ -444,7 +482,13 @@ var CC = { version: '1.0.0', prefix: 'checkin.center.v1.', ids: ['tieba','bilibi
     var counts={success:0,already:0,failed:0,skipped:0,unsupported:0};
     results.forEach(function(r){var k=r.status==='expired'?'failed':r.status;counts[k]=(counts[k]||0)+1;});
     var lines=['成功 '+counts.success+'  已签 '+counts.already+'  失败 '+counts.failed,'跳过 '+counts.skipped+'  暂不支持 '+counts.unsupported];
-    results.forEach(function(r){lines.push(C.platforms[r.platform].name+'：'+C.text(r.messageKey));});
+    results.forEach(function(r){
+      lines.push(C.platforms[r.platform].name+'：'+C.text(r.messageKey));
+      if(r.details&&r.details.task_login!==undefined){
+        lines.push('　每日任务：登录'+(r.details.task_login?'✓':'✗')+' 观看'+(r.details.task_watch?'✓':'✗')+
+                   ' 投币'+(r.details.task_coin?'✓':'✗')+' 分享'+(r.details.task_share?'✓':'✗'));
+      }
+    });
     try{$notification.post('签到中心',mode==='auto'?'自动签到执行报告':'手动签到执行报告',lines.join('\n'));}catch(e){/* OS display permissions are outside the script. */}
   };
   C.dispatch=async function(mode,platform,config){
