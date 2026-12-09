@@ -2,7 +2,7 @@
 
 /* source: lib/utils.js */
 /* Checkin Center V1.0.0 — no runtime dependencies. */
-var CC = { version: '1.0.3', prefix: 'checkin.center.v1.', ids: ['tieba','bilibili','smzdm'], adapters: {} };
+var CC = { version: '1.0.5', prefix: 'checkin.center.v1.', ids: ['tieba','bilibili','smzdm'], adapters: {} };
 (function(C){
   C.now = function(){ return Date.now(); };
   C.pad = function(n){return ('0'+n).slice(-2);};
@@ -638,7 +638,13 @@ var CC = { version: '1.0.3', prefix: 'checkin.center.v1.', ids: ['tieba','bilibi
       var args=C.parseArgument(typeof $argument==='undefined'?'':$argument);
       action=args.action||'panel';config=C.getConfig(args);
       if(action==='capture'){done(C.captureEntry(config));return;}
-      if(action==='panel'){done(C.panel(args.view||'overview',config));return;}
+      if(action==='panel'){
+        // 模块已不再声明 [Panel]：长按这些脚本时用通知呈现只读信息
+        var pv=C.panel(args.view||'overview',config);
+        try{$notification.post(pv.title,'',pv.content);}catch(e){}
+        done({});
+        return;
+      }
       // JSC only provides setTimeout, so all timer callbacks are guarded.
       setTimeout(function(){done({title:'签到中心',content:C.text('budget'),style:'alert'});},110000);
       if(action==='schedule'){await C.schedule(config);done({});return;}
