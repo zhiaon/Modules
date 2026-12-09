@@ -94,7 +94,8 @@ var BILI_APP = (function () {
     hist: 'bili_hist_v1'
   };
   var QR_TTL = 120;      // 本地缓存二维码的有效秒数（官方约 180 秒）
-  var RETIP_INTERVAL = 60;// 已有有效二维码时，重复弹出该二维码的最小间隔（秒）
+  var RETIP_INTERVAL = 20;// 每次打开 B站 都弹码；同一批打开产生的连续流量在 20 秒内只弹一次，避免刷屏
+  var TIP_OFF_INTERVAL = 6 * 3600;// 自动弹码关闭时，提醒的最小间隔（秒）
   var HOT_TIMEOUT = 6;   // 规则脚本在连接热路径上，用的短请求超时（秒）
   var CK_DAYS = 28;      // 登录态预计有效天数（仅用于面板提示）
 
@@ -141,8 +142,17 @@ var BILI_APP = (function () {
   /* ------------------------------------------------------------ 参数与配置 */
   function conf() {
     var p = (typeof $argument === 'string' ? $argument : '').split('|');
-    var manualCookie = esc(p[6]);
-    if (manualCookie === '-' || manualCookie === '') manualCookie = '';
+    /* 第 7 段为「自动弹出二维码」开关；第 8 段才是手动 Cookie（旧版只有 7 段时向后兼容） */
+    var autoQrRaw = esc(p[6]);
+    var cookieRaw = esc(p[7]);
+    var autoQr = true;
+    if (autoQrRaw === 'false' || autoQrRaw === '0') autoQr = false;
+    if (cookieRaw === '' && autoQrRaw !== '' && /SESSDATA=|bili_jct=/.test(autoQrRaw)) {
+      /* 旧版参数：第 7 段是 Cookie，没有开关 */
+      cookieRaw = autoQrRaw;
+      autoQr = true;
+    }
+    if (cookieRaw === '-' || cookieRaw === '') cookieRaw = '';
     return {
       mode: esc(p[0]) || 'auto',
       auto: esc(p[1]) !== 'false',
@@ -150,7 +160,8 @@ var BILI_APP = (function () {
       coin: num(p[3], 0),
       time: esc(p[4]),
       notifyFail: esc(p[5]) !== 'false',
-      cookie: manualCookie
+      autoQr: autoQr,
+      cookie: cookieRaw
     };
   }
   function trigger() {
@@ -301,10 +312,27 @@ var BILI_APP = (function () {
     if (o && o.cookie) return o;
     return null;
   }
+  /* 校验通过：刷新时间戳；校验失效：打上 invalid 标记，下次打开 B站 直接重新出码 */
+  function markChecked(ok, user) {
+    var o = loadCk();
+    if (!o) return;
+    o.checkedAt = nowSec();
+    if (ok) {
+      o.invalid = false;
+      delete o.err;
+      if (user) { o.uname = user.uname; o.mid = user.mid; }
+    } else {
+      o.invalid = true;
+    }
+    jset(K.ck, o);
+  }
+
   function saveCk(cookie, extra) {
     var o = loadCk() || {};
     o.cookie = cookie;
     o.at = nowSec();
+    o.invalid = false;      /* 新登录态一律清掉失效标记 */
+    o.checkedAt = o.at;
     if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) o[k] = extra[k];
     jset(K.ck, o);
     return o;
@@ -808,22 +836,31 @@ var BILI_APP = (function () {
   }
 
   /* 打开 B站（规则脚本触发）：未登录则弹二维码，已出码则轮询 */
+  function offHint() {
+    /* 自动弹码关闭：仅提醒一次，不弹二维码 */
+    if (nowSec() - lastTip() < TIP_OFF_INTERVAL) return;
+    markTip();
+    notify('B站扫码登录', '自动二维码已关闭',
+      '打开「B站签到」模块，把「自动弹出二维码」改成 true 即可恢复；\n也可长按脚本「B站扫码登录」手动出码。');
+  }
+
   function triggerFlow(c) {
     var t = nowSec();
     if (busy()) return ruleDone();       /* 本脚本自身请求引发的再次进入 */
     markSeen('seen');
+    /* 开关关闭：完全不自动弹码，只留一个很久才提醒一次的说明 */
+    if (!c.autoQr) { offHint(); return ruleDone(); }
+    /* 开关开启：每次打开 B站 都弹码，不区分是否已保存登录态 */
     var st = qrState();
-    if (st && st.key && (t - num(st.ts, 0)) < QR_TTL) {
-      /* 二维码仍有效：轮询状态，必要时重新弹出这张图（限频 60 秒） */
-      if (t - lastTip() >= RETIP_INTERVAL && st.png) postQrNotify(st.png);
+    var fresh = st && st.key && st.png && (t - num(st.ts, 0)) < QR_TTL;
+    if (fresh) {
+      if (t - lastTip() >= RETIP_INTERVAL) postQrNotify(st.png);
       if (t - num(st.poll, 0) < 3) return ruleDone();
       st.poll = t;
       qrSave(st);
       return pollQr(st, function () { ruleDone(); }, HOT_TIMEOUT);
     }
     if (st && st.key) qrClear();
-    var ck = loadCk();
-    if (!c.cookie && ck && ck.cookie) return ruleDone();   /* 已有登录态，不打扰 */
     issueQr(function (err, st2) {
       if (err) { log('[bili] 出码失败：' + err); return ruleDone(); }
       markSeen('tip');
