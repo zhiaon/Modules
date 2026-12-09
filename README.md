@@ -87,6 +87,7 @@ Modules/
 | **CF IP 优选工具** | `v3.7.3` | Cloudflare 官方 IP 段优选：以 DIRECT 直连测速，扫描期间仅 speed.cloudflare.com 走固定地址并直连，结束后恢复；结果在网页工作台查看与调整。 | `Panel` `Script` `MITM` `Rule` `Host` `可配参数` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/cf-ip-optimizer.sgmodule) |
 | **DNS 清理缓存** | `v1.0.1` | 一键刷新 Surge DNS 缓存：卡片显示缓存条目数与上次刷新时间，点击后执行刷新并回读条目数核对，成功、未生效或失败都如实显示。 | `Panel` `Script` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/dnsrefresh.sgmodule) |
 | **双出口 IP 面板** | `v1.1.1` | 双出口面板：分别显示两路出口的 IP、IPv4/IPv6、国家省市、运营商、ASN、时区与每路查询耗时，右上角可立即刷新。 | `Panel` `Script` `可配参数` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/dual-ip.sgmodule) |
+| **ChatGPT 状态面板** | `v1.3.0` | 面板显示当前出口对 ChatGPT 的可用性：地区、Cloudflare 节点、出口 IP（默认脱敏）、延迟与协议，并逐项显示网页、会话、接口三项探测的状态码与耗时，附可直接照做的建议。图标默认 GPT 六边形网格，随状态换色，连不上时改描边。 | `Panel` `可配参数` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/chatgpt-status-panel.sgmodule) |
 | **网络IP信息** | `v1.2.1` | 网络 IP 信息面板：显示本机公网 IP，以及各策略组的真实入口 IP 与节点落地 IP、位置与运营商；兜底组常驻不受参数影响，首行显示 Wi-Fi 名。 | `Panel` `Script` `可配参数` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/ipinfo.sgmodule) |
 | **IP纯净度** | `v1.1.1` | 出口风险面板：显示 IP、位置、ASN、风险分与 VPN/代理/Tor/机房标签，可点击刷新，每 30 分钟自动刷新。风险分不是纯净度百分比，未匹配不代表安全。 | `Panel` `Script` `可配参数` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/ippurity.sgmodule) |
 | **机场流量** | `v1.1.1` | 机场流量面板：填写机场名、订阅链接与每月重置日，显示各机场已用与剩余流量；不用的组留空即可。 | `Panel` `Script` `可配参数` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/jichang.sgmodule) |
