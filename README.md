@@ -67,8 +67,7 @@ Modules/
 | **彩云天气VIP解锁** | `v1.0.1` | 彩云天气净化与会员解锁：拦截广告请求，清空首页活动与推荐位，改写会员接口返回长期 SVIP，为卫星云图与 48 小时预报请求补充鉴权头。 | `Script` `MITM` `Rule` `Map Local` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/caiyun-weather.sgmodule) |
 | **Spotify 增强** | `v1.0.0` | 移除音频广告并恢复歌手列表正常展示，可选移除底栏创建按钮、关闭 Apple 设备接力；通过百度翻译 API 将非中文歌词汉化。 | `Script` `MITM` `Rule` `URL Rewrite` `Map Local` `可配参数` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/spotify-enhance.sgmodule) |
 | **Trakt 中文与播放器跳转** | `v1.0.0` | 为 Trakt 电影、剧集与单集详情补全简体中文标题和简介，并在简介中添加 Infuse、Forward 与 Rex 搜索跳转链接。 | `Script` `MITM` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/trakt-zh-redirect.sgmodule) |
-| **Telegram 外链跳转** | `v1.0.0` | 将 t.me 外链按所选第三方 Telegram 客户端跳转打开；sg = Swiftgram，turrit = Turrit。未命中或参数非法时原样放行。 | `Script` `MITM` `可配参数` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/telegram-jump.sgmodule) |
-| **Telegram 跳转 Nagram** | `v1.0.0` | 将 t.me 链接通过 307 重定向至 Telegram 的 Nagram 解析链接。 | `MITM` `URL Rewrite` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/telegram-nagram-redirect.sgmodule) |
+| **TG链接跳转客户端** | `v1.0.0` | 打开 t.me 链接时交给指定的第三方 Telegram 客户端。参数填客户端名字即可自动识别 scheme，支持 Nicegram、Swiftgram、Turrit、iMe、Plus、Telegram X 等；留空则不拦截。 | `Script` `MITM` `可配参数` | [获取](https://raw.githubusercontent.com/zhiaon/Modules/main/tg-client-jump.sgmodule) |
 
 ### 自动签到与任务
 
