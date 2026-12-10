@@ -95,7 +95,6 @@ var BILI_APP = (function () {
   };
   var QR_TTL = 120;      // 本地缓存二维码的有效秒数（官方约 180 秒）
   var RETIP_INTERVAL = 20;// 每次打开 B站 都弹码；同一批打开产生的连续流量在 20 秒内只弹一次，避免刷屏
-  var TIP_OFF_INTERVAL = 6 * 3600;// 自动弹码关闭时，提醒的最小间隔（秒）
   var HOT_TIMEOUT = 6;   // 规则脚本在连接热路径上，用的短请求超时（秒）
   var CK_DAYS = 28;      // 登录态预计有效天数（仅用于面板提示）
 
@@ -836,20 +835,12 @@ var BILI_APP = (function () {
   }
 
   /* 打开 B站（规则脚本触发）：未登录则弹二维码，已出码则轮询 */
-  function offHint() {
-    /* 自动弹码关闭：仅提醒一次，不弹二维码 */
-    if (nowSec() - lastTip() < TIP_OFF_INTERVAL) return;
-    markTip();
-    notify('B站扫码登录', '自动二维码已关闭',
-      '打开「B站签到」模块，把「自动弹出二维码」改成 true 即可恢复；\n也可长按脚本「B站扫码登录」手动出码。');
-  }
-
   function triggerFlow(c) {
     var t = nowSec();
     if (busy()) return ruleDone();       /* 本脚本自身请求引发的再次进入 */
     markSeen('seen');
-    /* 开关关闭：完全不自动弹码，只留一个很久才提醒一次的说明 */
-    if (!c.autoQr) { offHint(); return ruleDone(); }
+    /* 开关关闭：完全不自动弹码、不轮询，也不发任何通知（保持静默） */
+    if (!c.autoQr) return ruleDone();
     /* 开关开启：每次打开 B站 都弹码，不区分是否已保存登录态 */
     var st = qrState();
     var fresh = st && st.key && st.png && (t - num(st.ts, 0)) < QR_TTL;
