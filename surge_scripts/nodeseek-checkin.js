@@ -41,10 +41,20 @@
   function parseArgs() {
     var p = String(typeof $argument === 'string' ? $argument : '').split('|');
     if (p.length < 6) throw failure('bad_config', '模块参数不完整，请检查模块编辑页');
+    var tgToken = '', tgChat = '', manualParts;
+    if (p.length >= 8) {
+      tgToken = String(p[p.length - 2] || '').trim();
+      tgChat = String(p[p.length - 1] || '').trim();
+      manualParts = p.slice(5, p.length - 2);
+    } else {
+      manualParts = p.slice(5);
+    }
     var c = {
       mode: p[0], auto: bool(p[1].trim(), '开启自动签到'),
       capture: bool(p[2].trim(), '开启Cookie抓取'), time: p[3].trim().replace(/\s+/g, ' '),
-      notifyFail: bool(p[4].trim(), '开启失败通知'), manual: p.slice(5).join('|').trim()
+      notifyFail: bool(p[4].trim(), '开启失败通知'), manual: manualParts.join('|').trim(),
+      tgToken: tgToken === '-' ? '' : tgToken,
+      tgChat: tgChat === '-' ? '' : tgChat
     };
     if (!/^(?:[0-5]?\d) (?:[01]?\d|2[0-3]) \* \* \*$/.test(c.time)) {
       throw failure('bad_config', '签到执行时间须为每日一次，例如 0 8 * * * 或 30 7 * * *');
@@ -115,8 +125,20 @@
     a.source = '自动抓取'; return a;
   }
   function dayCN() { return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); }
+  function tgNotify(body) {
+    try {
+      if (!cfg || !cfg.tgToken || !cfg.tgChat) return;
+      if (!/^[0-9]+:[A-Za-z0-9_-]{20,}$/.test(cfg.tgToken)) return;
+      $httpClient.post({
+        url: 'https://api.telegram.org/bot' + cfg.tgToken + '/sendMessage',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: cfg.tgChat, text: 'NodeSeek 鸡腿签到\n' + body, disable_web_page_preview: true })
+      }, function () {});
+    } catch (_) {}
+  }
   function announce(body) {
     try { $notification.post('NodeSeek 鸡腿签到', '', body, {'url': PAGE}); } catch (_) {}
+    tgNotify(body);
   }
   function notifyResult(result) {
     if (result.status === 'success') announce('签到成功' + (result.gain == null ? '' : '，获得 ' + result.gain + ' 个鸡腿'));
