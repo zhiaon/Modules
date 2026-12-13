@@ -1,4 +1,4 @@
-/* NodeSeek 鸡腿签到 v1.0.1 — Surge JavaScriptCore.
+/* NodeSeek 鸡腿签到 v1.0.3 — Surge JavaScriptCore.
  * Local-only cron + board-response capture. No interactive sign-in entry.
  * No redirects, POST retries, raw response logging or remote notifications.
  */
@@ -33,9 +33,17 @@
   function failure(code, text) {
     var e = new Error(text); e.nsCode = code; return e;
   }
-  function bool(value, name) {
+  // 模块参数默认值是「填写…」占位文案；用户没有真正填写时视同留空。
+  function real(value) {
+    var v = String(typeof value === 'string' ? value : '').trim();
+    if (v === '-' || v === '""') return '';
+    if (/^填写/.test(v)) return '';
+    return v;
+  }
+  function bool(value, name, fallback) {
     if (value === 'true') return true;
     if (value === 'false') return false;
+    if (value === '' && typeof fallback === 'boolean') return fallback;
     throw failure('bad_config', name + '仅支持 true 或 false');
   }
   function parseArgs() {
@@ -50,19 +58,19 @@
       manualParts = p.slice(5);
     }
     var c = {
-      mode: p[0], auto: bool(p[1].trim(), '开启自动签到'),
-      capture: bool(p[2].trim(), '开启Cookie抓取'), time: p[3].trim().replace(/\s+/g, ' '),
-      notifyFail: bool(p[4].trim(), '开启失败通知'), manual: manualParts.join('|').trim(),
-      tgToken: tgToken === '-' ? '' : tgToken,
-      tgChat: tgChat === '-' ? '' : tgChat
+      mode: real(p[0]), auto: bool(real(p[1]) || 'true', '开启自动签到', true),
+      capture: bool(real(p[2]) || 'true', '开启Cookie抓取', true), time: real(p[3]).replace(/\s+/g, ' '),
+      notifyFail: bool(p[4].trim(), '开启失败通知', true), manual: real(manualParts.join('|')),
+      tgToken: real(tgToken),
+      tgChat: real(tgChat)
     };
+    if (!c.time) c.time = '0 8 * * *';
     if (!/^(?:[0-5]?\d) (?:[01]?\d|2[0-3]) \* \* \*$/.test(c.time)) {
       throw failure('bad_config', '签到执行时间须为每日一次，例如 0 8 * * * 或 30 7 * * *');
     }
     if (c.mode !== 'auto' && c.mode !== 'capture') {
       throw failure('bad_config', '脚本入口无效，请重新安装本模块');
     }
-    if (c.manual === '-' || c.manual === '""') c.manual = '';
     return c;
   }
   function notifyFailureEnabled() {
