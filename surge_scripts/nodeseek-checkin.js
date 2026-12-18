@@ -1,4 +1,4 @@
-/* NodeSeek 鸡腿签到 v1.0.3 — Surge JavaScriptCore.
+/* NodeSeek 鸡腿签到 v1.8.0 — Surge JavaScriptCore.
  * Local-only cron + board-response capture. No interactive sign-in entry.
  * No redirects, POST retries, raw response logging or remote notifications.
  */
@@ -7,7 +7,7 @@
   var ORIGIN = 'https://www.nodeseek.com';
   var PAGE = ORIGIN + '/board';
   var BOARD = ORIGIN + '/api/attendance/board?page=1';
-  var API = ORIGIN + '/api/attendance?random=false';
+  var API = ORIGIN + '/api/attendance?random=true';
   var KEY = {
     auth: 'minis_nodeseek_v1_auth', state: 'minis_nodeseek_v1_state',
     daily: 'minis_nodeseek_v1_daily', lock: 'minis_nodeseek_v1_lock'
@@ -133,24 +133,58 @@
     a.source = '自动抓取'; return a;
   }
   function dayCN() { return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); }
-  function tgNotify(body) {
+  function htmlEsc(s) {
+    return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+  function tgNotify(html) {
     try {
       if (!cfg || !cfg.tgToken || !cfg.tgChat) return;
       if (!/^[0-9]+:[A-Za-z0-9_-]{20,}$/.test(cfg.tgToken)) return;
       $httpClient.post({
         url: 'https://api.telegram.org/bot' + cfg.tgToken + '/sendMessage',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ chat_id: cfg.tgChat, text: 'NodeSeek 鸡腿签到\n' + body, disable_web_page_preview: true })
+        body: JSON.stringify({ chat_id: cfg.tgChat, text: html, parse_mode: 'HTML', disable_web_page_preview: true })
       }, function () {});
     } catch (_) {}
   }
-  function announce(body) {
-    try { $notification.post('NodeSeek 鸡腿签到', '', body, {'url': PAGE}); } catch (_) {}
-    tgNotify(body);
+  function announce(body, tgHtml, subtitle) {
+    try { $notification.post('NodeSeek 鸡腿签到', subtitle || '', body, {'url': PAGE}); } catch (_) {}
+    tgNotify(tgHtml == null ? htmlEsc(body) : tgHtml);
+  }
+  function cnTime(ts) {
+    try { return new Date((Number.isFinite(ts) ? ts : Date.now()) + 8 * 3600000).toISOString().slice(0, 19).replace('T', ' '); }
+    catch (_) { return ''; }
+  }
+  function rewardText(result) {
+    var gain = result && result.gain;
+    if (typeof gain === 'number' && Number.isFinite(gain)) {
+      var word = gain < 5 ? '有点少' : (gain === 5 ? '正常发挥' : '不错哦');
+      return '今日收益 ' + gain + ' 个鸡腿（' + word + '）';
+    }
+    return '今日收益以网站显示为准';
+  }
+  function rewardHtml(result) {
+    var gain = result && result.gain;
+    var lines = ['🍗 <b>NodeSeek 每日签到</b>', '━━━━━━━━━━━━━━', '✅ 今日签到成功', '🎲 奖励模式：随机（试试手气）'];
+    if (typeof gain === 'number' && Number.isFinite(gain)) {
+      var word = gain < 5 ? '有点少' : (gain === 5 ? '正常发挥' : '不错哦');
+      lines.push('💰 今日收益：<b>' + gain + ' 个鸡腿</b>（' + word + '）');
+    } else {
+      lines.push('💰 今日收益：以网站显示为准');
+    }
+    if (result && typeof result.order === 'number' && Number.isFinite(result.order)) lines.push('🏆 当前排名：第 <b>' + result.order + '</b> 名');
+    lines.push('🕗 签到时间：' + htmlEsc(cnTime(result && result.at)));
+    return lines.join('\n');
+  }
+  function failHtml(result) {
+    var lines = ['❌ <b>NodeSeek 签到失败</b>', '━━━━━━━━━━━━━━', '📝 原因：' + htmlEsc(result && result.message)];
+    var t = cnTime(result && result.at);
+    if (t) lines.push('🕗 时间：' + t);
+    return lines.join('\n');
   }
   function notifyResult(result) {
-    if (result.status === 'success') announce('签到成功' + (result.gain == null ? '' : '，获得 ' + result.gain + ' 个鸡腿'));
-    else if (result.status === 'failed' && notifyFailureEnabled()) announce('签到失败\n' + result.message);
+    if (result.status === 'success') announce(rewardText(result), rewardHtml(result), '今日签到成功 · 随机奖励');
+    else if (result.status === 'failed' && notifyFailureEnabled()) announce('原因：' + result.message, failHtml(result), '签到失败');
   }
   function stateFor(a) {
     var s = read(KEY.state);
@@ -257,7 +291,8 @@
     if (j.record === null) return {status: 'unclaimed'};
     if (j.record && typeof j.record === 'object' && !Array.isArray(j.record)) {
       var gain = typeof j.record.gain === 'number' && Number.isFinite(j.record.gain) && j.record.gain >= 0 ? j.record.gain : null;
-      return {status: 'already', message: '今日已签到', gain: gain};
+      var order = typeof j.order === 'number' && Number.isFinite(j.order) && j.order >= 0 ? j.order : null;
+      return {status: 'already', message: '今日已签到', gain: gain, order: order};
     }
     throw failure('unknown_response', '状态接口返回了无法识别的签到记录，未发送签到请求');
   }
@@ -308,7 +343,7 @@
         if (verified.status !== 'already') {
           throw failure('unconfirmed', '签到后未查到今日签到记录；结果未确认，请打开网站查看，未自动重试');
         }
-        result = {status: 'success', message: '签到成功', gain: verified.gain};
+        result = {status: 'success', message: '签到成功', gain: verified.gain, order: verified.order};
       }
     } catch (e) {
       result = {status: 'failed', code: e && e.nsCode || 'internal_error',
