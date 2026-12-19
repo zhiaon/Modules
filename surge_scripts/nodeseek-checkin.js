@@ -1,4 +1,4 @@
-/* NodeSeek 鸡腿签到 v1.8.0 — Surge JavaScriptCore.
+/* NodeSeek 鸡腿签到 v1.9.4 — Surge JavaScriptCore.
  * Local-only cron + board-response capture. No interactive sign-in entry.
  * No redirects, POST retries, raw response logging or remote notifications.
  */
@@ -10,7 +10,8 @@
   var API = ORIGIN + '/api/attendance?random=true';
   var KEY = {
     auth: 'minis_nodeseek_v1_auth', state: 'minis_nodeseek_v1_state',
-    daily: 'minis_nodeseek_v1_daily', lock: 'minis_nodeseek_v1_lock'
+    daily: 'minis_nodeseek_v1_daily', lock: 'minis_nodeseek_v1_lock',
+    expiryWarn: 'minis_nodeseek_v1_expiry_warn'
   };
   var completed = false;
   var cfg = null;
@@ -163,6 +164,28 @@
     }
     return '今日收益以网站显示为准';
   }
+  function cookieExpiry(cookie) {
+    var m = /(?:^|;\s*)smac=(\d+)-/.exec(String(cookie || ''));
+    if (!m) return null;
+    var login = Number(m[1]) * 1000;
+    if (!Number.isFinite(login) || login <= 0) return null;
+    return login + 2592000000;
+  }
+  function expiryReminder(c) {
+    var a;
+    try { a = authFor(c); } catch (_) { return; }
+    var expiry = cookieExpiry(a.cookie);
+    if (!expiry) return;
+    var left = expiry - Date.now();
+    if (left <= 0 || left > 3 * 86400000) return;
+    var warned = read(KEY.expiryWarn);
+    if (warned && warned.expiry === expiry) return;
+    if (!write(KEY.expiryWarn, {expiry: expiry, at: Date.now()})) return;
+    var days = Math.max(1, Math.ceil(left / 86400000));
+    var expText = cnTime(expiry);
+    var html = ['⚠️ <b>NodeSeek Cookie 即将过期</b>', '━━━━━━━━━━━━━━', '⏳ 剩余约 <b>' + days + ' 天</b>', '📅 预计过期：' + htmlEsc(expText), '🔁 请重新登录 NodeSeek 并访问 board 抓取 Cookie'].join('\n');
+    tgNotify(html);
+  }
   function rewardHtml(result) {
     var gain = result && result.gain;
     var lines = ['🍗 <b>NodeSeek 每日签到</b>', '━━━━━━━━━━━━━━', '✅ 今日签到成功', '🎲 奖励模式：随机（试试手气）'];
@@ -173,6 +196,10 @@
       lines.push('💰 今日收益：以网站显示为准');
     }
     if (result && typeof result.order === 'number' && Number.isFinite(result.order)) lines.push('🏆 当前排名：第 <b>' + result.order + '</b> 名');
+    if (result && typeof result.cookieExpiry === 'number' && Number.isFinite(result.cookieExpiry)) {
+      var leftDays = Math.ceil((result.cookieExpiry - Date.now()) / 86400000);
+      if (leftDays > 0) lines.push('🍪 Cookie 剩余：<b>' + leftDays + ' 天</b>（至 ' + htmlEsc(cnTime(result.cookieExpiry).slice(0, 10)) + '）');
+    }
     lines.push('🕗 签到时间：' + htmlEsc(cnTime(result && result.at)));
     return lines.join('\n');
   }
@@ -350,6 +377,7 @@
         message: e && e.nsCode ? e.message : '脚本执行异常，请查看模块设置，未自动重试'};
     } finally { release(guard); }
     result.at = Date.now(); result.day = today; result.mode = 'auto';
+    if (a) { var exp = cookieExpiry(a.cookie); if (exp) result.cookieExpiry = exp; }
     if ((a && sameAuth(a)) || (!a && authError)) {
       result.tag = tag;
       if (!write(KEY.state, result)) {
@@ -367,6 +395,7 @@
         return end();
       }
       if (inRequest) return end();
+      try { expiryReminder(cfg); } catch (_) {}
       end(await sign(cfg));
     } catch (e) {
       var r = {status: 'failed', code: e && e.nsCode || 'internal_error', message: e && e.nsCode ? e.message : '脚本执行异常，请检查模块设置'};
