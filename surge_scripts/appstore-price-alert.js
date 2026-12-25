@@ -1,4 +1,4 @@
-/* App Store 降价提醒 · V1.0 · 许舟
+/* App Store 降价提醒 · V1.0 · zhiaon
  * Monitors the app's own App Store price through Apple's public lookup endpoint.
  * It does not read in-app purchase or subscription prices.
  */

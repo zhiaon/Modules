@@ -1,4 +1,4 @@
-/* API 余额总览 · V1.0 · 许舟
+/* API 余额总览 · V1.0 · zhiaon
  * Compatible with One API / New API style self-balance endpoints.
  * Account format: name~baseURL~token~path~unitsPerCurrency~currency
  */

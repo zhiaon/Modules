@@ -1,4 +1,4 @@
-/* 版本更新雷达 · V1.0 · 许舟
+/* 版本更新雷达 · V1.0 · zhiaon
  * Public GitHub Releases; no credentials bundled. Panel auto-refresh reads cache.
  * First successful observation is a silent baseline, independently per channel.
  */

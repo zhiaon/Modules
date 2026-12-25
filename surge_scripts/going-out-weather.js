@@ -1,4 +1,4 @@
-/* 出门天气卡 · V1.1 · 许舟
+/* 出门天气卡 · V1.1 · zhiaon
  * Detailed going-out weather card, powered by Open-Meteo (no API key).
  */
 (function () {

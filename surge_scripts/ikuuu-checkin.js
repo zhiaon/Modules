@@ -1,4 +1,4 @@
-/* iKuuu 每日签到 V1.3 · Yjwj205 / 许舟（Surge 移植） */
+/* iKuuu 每日签到 V1.3 · Yjwj205 / zhiaon（Surge 移植） */
 (function(){'use strict';
 const raw=typeof $argument==='string'?$argument:'', p=raw.split('|');
 const empty=v=>!v||/^(?:-|none|null)$/i.test(v.trim());

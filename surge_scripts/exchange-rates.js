@@ -1,4 +1,4 @@
-/* 汇率显示面板 · V1.0 · 许舟
+/* 汇率显示面板 · V1.0 · zhiaon
  * Multi-currency rates from the free, keyless open.er-api.com endpoint.
  */
 (function () {

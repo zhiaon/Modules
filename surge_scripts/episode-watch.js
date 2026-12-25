@@ -1,4 +1,4 @@
-/* 追更提醒 · Surge iOS · 许舟 */
+/* 追更提醒 · Surge iOS · zhiaon */
 (function () {
   'use strict';
   var P = 'episode_watch_v1_';

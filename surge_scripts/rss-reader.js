@@ -1,4 +1,4 @@
-/* RSS 订阅面板 · V1.0 · 许舟
+/* RSS 订阅面板 · V1.0 · zhiaon
  * Reads RSS 2.0 / RSS 1.0 (RDF) / Atom feeds and lists the newest entries.
  * First run only records a baseline; new entries after that are notified.
  */
