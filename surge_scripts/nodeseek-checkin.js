@@ -1,4 +1,4 @@
-/* NodeSeek 鸡腿签到 v2.0.0 — Surge JavaScriptCore.
+/* NodeSeek 鸡腿签到 v2.0.1 — Surge JavaScriptCore.
  * Local multi-account cron + getInfo response capture. No interactive sign-in entry.
  * No redirects, POST retries, raw response logging or remote notification retries.
  */
@@ -103,7 +103,18 @@
     if (c.mode !== 'auto' && c.mode !== 'capture') {
       throw failure('bad_config', '脚本入口无效，请重新安装本模块');
     }
+    // Scripting 小组件「抓 CK 开关」运行时覆盖：on/off，未设置时跟随模块参数。
+    var rtCapture = runtimeCapture();
+    if (rtCapture !== null) c.capture = rtCapture;
     return c;
+  }
+  function runtimeCapture() {
+    try {
+      var v = String($persistentStore.read('ns_capture_switch') || '').trim().toLowerCase();
+      if (v === 'on' || v === 'true' || v === '1') return true;
+      if (v === 'off' || v === 'false' || v === '0') return false;
+    } catch (_) {}
+    return null;
   }
   function notifyFailureEnabled() {
     if (cfg) return cfg.notifyFail;
@@ -147,6 +158,61 @@
   }
   function uaSafe(ua) {
     return typeof ua === 'string' && ua.length > 0 && ua.length <= 1024 && !/[\r\n\x00]/.test(ua);
+  }
+  function b64urlDecode(input) {
+    var s = String(input || '').replace(/-/g, '+').replace(/_/g, '/').replace(/=+$/, '');
+    if (!s || !/^[A-Za-z0-9+/]+$/.test(s)) return null;
+    var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    var bytes = [], buf = 0, bits = 0;
+    for (var i = 0; i < s.length; i++) {
+      buf = (buf << 6) | chars.indexOf(s.charAt(i));
+      bits += 6;
+      if (bits >= 8) { bits -= 8; bytes.push((buf >> bits) & 255); }
+    }
+    var out = '';
+    for (var j = 0; j < bytes.length;) {
+      var c = bytes[j++];
+      if (c < 128) out += String.fromCharCode(c);
+      else if (c >= 192 && c < 224 && j < bytes.length) out += String.fromCharCode(((c & 31) << 6) | (bytes[j++] & 63));
+      else if (c >= 224 && c < 240 && j + 1 < bytes.length) out += String.fromCharCode(((c & 15) << 12) | ((bytes[j++] & 63) << 6) | (bytes[j++] & 63));
+      else if (c >= 240 && c < 248 && j + 2 < bytes.length) {
+        var cp = ((c & 7) << 18) | ((bytes[j++] & 63) << 12) | ((bytes[j++] & 63) << 6) | (bytes[j++] & 63);
+        cp -= 65536;
+        out += String.fromCharCode(55296 + (cp >> 10), 56320 + (cp & 1023));
+      } else return null;
+    }
+    return out;
+  }
+  // NodeSeek 登录 Cookie 的 pjwt 载荷含 {id, name}，可直接取得站点用户名（含手动/旧版 Cookie）。
+  function pjwtInfo(raw) {
+    var m = /(?:^|;\s*)pjwt=([^;]+)/.exec(String(raw || ''));
+    if (!m) return null;
+    var token = m[1];
+    try { token = decodeURIComponent(token); } catch (_) {}
+    var segs = token.split('.');
+    for (var i = 0; i < segs.length && i < 2; i++) {
+      var json = b64urlDecode(segs[i]);
+      if (!json) continue;
+      try {
+        var o = JSON.parse(json);
+        if (!o || typeof o !== 'object') continue;
+        var name = typeof o.name === 'string' ? o.name.trim() : '';
+        var uid = o.id == null ? '' : String(o.id).trim();
+        if (name || uid) return {name: name, uid: uid};
+      } catch (_) {}
+    }
+    return null;
+  }
+  function placeholderName(name) {
+    return !name || /^(?:账号#\d+|手动#\d+|UID:\d*)$/.test(name);
+  }
+  function accountName(info, storedName, alias, uid) {
+    if (info && info.name) return info.name;
+    var s = String(storedName || '').trim();
+    if (!placeholderName(s)) return s;
+    if (alias) return alias;
+    var u = (info && info.uid) || String(uid || '');
+    return u ? 'UID:' + u : 'NodeSeek 账号';
   }
   function dayCN() { return new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10); }
   function htmlEsc(s) {
@@ -192,8 +258,12 @@
   function rewardModeShort() {
     return cfg && cfg.random === false ? '固定奖励' : '随机奖励';
   }
-  function accountPrefix(result) {
-    return result && result.name ? result.name + ' · ' : '';
+  function localBody(result, ok) {
+    var lines = [];
+    if (result && result.name) lines.push('账号：' + result.name);
+    if (ok) lines.push(rewardText(result));
+    else lines.push('原因：' + (result && result.message || '未知错误'));
+    return lines.join('\n');
   }
   function rewardHtml(result) {
     var gain = result && result.gain;
@@ -224,9 +294,9 @@
   }
   function notifyResult(result) {
     if (result.status === 'success') {
-      announce(rewardText(result), rewardHtml(result), accountPrefix(result) + '今日签到成功 · ' + rewardModeShort());
+      announce(localBody(result, true), rewardHtml(result), '今日签到成功 · ' + rewardModeShort());
     } else if (result.status === 'failed' && notifyFailureEnabled() && !result.repeatFailure) {
-      announce('原因：' + result.message, failHtml(result), accountPrefix(result) + '签到失败');
+      announce(localBody(result, false), failHtml(result), '签到失败');
     }
   }
   function expiryReminder(c, accounts) {
@@ -256,7 +326,8 @@
         try {
           var lv = cookieInfo(legacy.cookie);
           var lkey = 'legacy_' + lv.tag;
-          stored[lkey] = {key: lkey, uid: '', name: '账号#1', cookie: lv.cookie, tag: lv.tag, ua: uaSafe(legacy.ua) ? legacy.ua : DEFAULT_UA, at: Date.now()};
+          var linfo = pjwtInfo(lv.cookie);
+          stored[lkey] = {key: lkey, uid: (linfo && linfo.uid) || '', name: accountName(linfo, '', '', ''), cookie: lv.cookie, tag: lv.tag, ua: uaSafe(legacy.ua) ? legacy.ua : DEFAULT_UA, at: Date.now()};
           write(KEY.accounts, stored);
         } catch (_) {}
       }
@@ -278,9 +349,10 @@
             alias = first; raw = item.slice(eq + 1).trim();
           }
         }
-        var fallbackName = '手动#' + (index + 1);
+        var fallbackName = alias || '无效 Cookie';
         try {
           var v = cookieInfo(raw);
+          var info = pjwtInfo(v.cookie);
           var ua = DEFAULT_UA, matched = null;
           Object.keys(stored).forEach(function (k) {
             var sa = stored[k];
@@ -289,30 +361,38 @@
               if (uaSafe(sa.ua)) ua = sa.ua;
             }
           });
-          var name = alias || (matched && matched.name) || fallbackName;
-          add({key: 'manual_' + (alias || v.tag), uid: '', name: name, cookie: v.cookie, tag: v.tag, ua: ua});
+          var name = accountName(info, matched && matched.name, alias, matched && matched.uid);
+          add({key: 'manual_' + (alias || v.tag), uid: (info && info.uid) || (matched && matched.uid) || '', name: name, cookie: v.cookie, tag: v.tag, ua: ua});
         } catch (e) {
-          add({key: 'manual_' + (alias || ('invalid_' + index)), uid: '', name: alias || fallbackName, invalid: true, error: e});
+          add({key: 'manual_' + (alias || ('invalid_' + index)), uid: '', name: fallbackName, invalid: true, error: e});
         }
       });
       if (accounts.length) return accounts;
     }
+    var dirty = false;
     Object.keys(stored).forEach(function (k) {
       var a = stored[k];
       if (!a || typeof a !== 'object') return;
       var key = a.key || k;
       var base = {
         key: key, uid: String(a.uid || ''),
-        name: String(a.name || ('账号#' + (accounts.length + 1))),
+        name: accountName(null, a.name, '', a.uid),
         ua: uaSafe(a.ua) ? a.ua : DEFAULT_UA
       };
       try {
         var v = cookieInfo(a.cookie);
+        var info = pjwtInfo(v.cookie);
+        base.name = accountName(info, a.name, '', a.uid);
+        if (info && info.uid) base.uid = info.uid;
         add({key: base.key, uid: base.uid, name: base.name, cookie: v.cookie, tag: v.tag, ua: base.ua});
       } catch (e) {
         add({key: base.key, uid: base.uid, name: base.name, invalid: true, error: e, ua: base.ua});
       }
+      if (base.name !== String(a.name || '') || base.uid !== String(a.uid || '')) {
+        a.name = base.name; a.uid = base.uid; dirty = true;
+      }
     });
+    if (dirty) write(KEY.accounts, stored);
     if (!accounts.length) throw failure('no_cookie', '尚无 Cookie：请开启抓取并登录访问 NodeSeek 设置页抓取，或手动填写 Cookie');
     return accounts;
   }
