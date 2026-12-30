@@ -1,6 +1,7 @@
-/* NodeSeek 鸡腿签到 v2.0.1 — Surge JavaScriptCore.
+/* NodeSeek 鸡腿签到 v2.0.3 — Surge JavaScriptCore.
  * Local multi-account cron + getInfo response capture. No interactive sign-in entry.
- * No redirects, POST retries, raw response logging or remote notification retries.
+ * No redirects, raw response logging or remote notification retries.
+ * HTTP 5xx 只做有限重试，且先复查今日记录确认未签到后才重发签到请求。
  */
 (function () {
   'use strict';
@@ -9,6 +10,8 @@
   var SETTING = ORIGIN + '/setting';
   var BOARD = ORIGIN + '/api/attendance/board?page=1';
   var MAX_ATTEMPTS = 2;
+  // 签到 POST 失败（5xx/超时）后的重试等待：2s、15s、45s，累计约 1 分钟，用于跨过整点高峰或短时风控。
+  var POST_RETRY_DELAYS = [2000, 15000, 45000];
   var TASK_BUDGET = 112000;
   var ACCOUNT_DELAY = 3000;
   var KEY = {
@@ -496,11 +499,41 @@
     if (r.status === 401) throw failure('unauthorized', '登录态失效，请重新登录并抓取 Cookie');
     if (r.status === 403) throw failure('forbidden', '请求被拒绝或需网站验证，请在浏览器完成验证后重新抓取 Cookie');
     if (r.status === 429) throw failure('rate_limited', '请求过于频繁，请稍后手动处理，未自动重试');
-    if (!(r.status >= 200 && r.status < 300)) throw failure('http_error', '接口返回 HTTP ' + (Number.isFinite(r.status) ? r.status : '未知') + '，未自动重试');
+    if (!(r.status >= 200 && r.status < 300)) {
+      // NodeSeek 把「今天已完成签到」这类业务失败也以 HTTP 500 + JSON 返回，这里取出站点原文。
+      var ej;
+      try { ej = typeof r.body === 'string' ? JSON.parse(r.body) : null; } catch (_) {}
+      var em = ej && typeof ej === 'object' && !Array.isArray(ej) && typeof ej.message === 'string' ? ej.message.trim() : '';
+      var e = failure('http_error', '接口返回 HTTP ' + (Number.isFinite(r.status) ? r.status : '未知') + (em ? '：' + em : ''));
+      e.status = r.status; e.apiMessage = em;
+      throw e;
+    }
     var j;
     try { j = typeof r.body === 'string' ? JSON.parse(r.body) : null; } catch (_) {}
     if (!j || typeof j !== 'object' || Array.isArray(j)) throw failure('unknown_response', '接口未返回有效 JSON；可能需要网站验证，结果未确认');
     return j;
+  }
+  function transientError(e) {
+    if (!e || !e.nsCode) return false;
+    if (e.nsCode === 'http_error') return typeof e.status === 'number' && e.status >= 500;
+    return e.nsCode === 'network_error' || e.nsCode === 'network_timeout';
+  }
+  function alreadySignedMessage(msg) {
+    return /已(?:经)?完成签到|请勿重复|已签到|重复签到/.test(String(msg || ''));
+  }
+  // 状态查询（只读）：5xx 或网络错误时有限重试，避免整点高峰的偶发失败直接判死。
+  async function boardCheck(a, guard) {
+    var tries = 3, last = null;
+    for (var i = 0; i < tries; i++) {
+      try { return boardState(await request(a, guard, 'GET', BOARD)); }
+      catch (e) {
+        last = e;
+        if (!transientError(e)) throw e;
+        if (i === tries - 1 || remaining() < 25000) { e.retried = i > 0; throw e; }
+        await sleep(1500 * (i + 1));
+      }
+    }
+    throw last;
   }
   function boardState(r) {
     var j = parseJSON(r), msg = typeof j.message === 'string' ? j.message : '';
@@ -583,7 +616,7 @@
       try {
         markAttempt(today, a.key);
         if (!owns(guard)) throw failure('lock_lost', '执行锁已失效；结果未确认，请打开网站查看');
-        var got = boardState(await request(a, guard, 'GET', BOARD));
+        var got = await boardCheck(a, guard);
         if (got.status === 'already') {
           if (queryOnly) result = {status: 'success', message: '签到成功（复查确认）', gain: got.gain, order: got.order, supplemented: true};
           else result = {status: 'already', message: '今日已签到', gain: got.gain, order: got.order};
@@ -591,13 +624,37 @@
           if (queryOnly) throw failure('post_unconfirmed', '此前已尝试签到，但未查到今日签到记录，请手动确认，未自动重试');
           if (remaining() < 20000) throw failure('task_timeout', '剩余时间不足，未发送签到请求');
           markPost(today, a.key);
-          attendanceResult(await request(a, guard, 'POST', ORIGIN + '/api/attendance?random=' + (c.random ? 'true' : 'false')));
-          var verified = boardState(await request(a, guard, 'GET', BOARD));
+          var postErr = null, signed = false, postTries = 0;
+          for (var p = 0; p <= POST_RETRY_DELAYS.length && !signed; p++) {
+            postErr = null; postTries++;
+            try {
+              attendanceResult(await request(a, guard, 'POST', ORIGIN + '/api/attendance?random=' + (c.random ? 'true' : 'false')));
+              signed = true;
+              break;
+            } catch (e) {
+              var already = e && e.nsCode === 'http_error' && alreadySignedMessage(e.apiMessage);
+              if (!already && !transientError(e)) throw e;
+              postErr = e;
+              // 结果未知（5xx/超时）或站点称已签到：先复查今日记录，已签到即算成功；未签到才延时重试。
+              var st = null;
+              try { st = await boardCheck(a, guard); } catch (e2) { if (!transientError(e2)) throw e2; }
+              if (st && st.status === 'already') { postErr = null; signed = true; break; }
+              if (p < POST_RETRY_DELAYS.length) {
+                var wait = POST_RETRY_DELAYS[p];
+                if (remaining() <= wait + 20000) break;
+                await sleep(wait);
+              }
+            }
+          }
+          if (postErr) { postErr.retried = postTries > 1; throw postErr; }
+          var verified = await boardCheck(a, guard);
           if (verified.status !== 'already') throw failure('unconfirmed', '签到后未查到今日签到记录；结果未确认，请打开网站查看，未自动重试');
           result = {status: 'success', message: '签到成功', gain: verified.gain, order: verified.order};
         }
       } catch (e) {
-        result = {status: 'failed', code: e && e.nsCode || 'internal_error', message: e && e.nsCode ? e.message : '脚本执行异常，请查看模块设置，未自动重试'};
+        var emsg = e && e.nsCode ? e.message : '脚本执行异常，请查看模块设置，未自动重试';
+        if (e && e.nsCode === 'http_error') emsg += e.retried ? '；已重试仍失败' : '；未自动重试';
+        result = {status: 'failed', code: e && e.nsCode || 'internal_error', message: emsg};
       }
     }
     result.at = Date.now(); result.day = today; result.name = a.name; result.key = a.key;
