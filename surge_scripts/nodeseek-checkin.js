@@ -1,4 +1,4 @@
-/* NodeSeek 鸡腿签到 v2.0.3 — Surge JavaScriptCore.
+/* NodeSeek 鸡腿签到 v2.0.4 — Surge JavaScriptCore.
  * Local multi-account cron + getInfo response capture. No interactive sign-in entry.
  * No redirects, raw response logging or remote notification retries.
  * HTTP 5xx 只做有限重试，且先复查今日记录确认未签到后才重发签到请求。
@@ -546,7 +546,7 @@
       throw failure('unknown_response', '状态接口含错误或未知标记，未发送签到请求');
     }
     if (j.success === false) {
-      throw failure('board_failed', '无法读取今日签到状态，请打开 NodeSeek 查看，未发送签到请求');
+      throw failure('board_failed', '无法读取今日签到状态' + (msg ? '：' + msg : '') + '，未发送签到请求');
     }
     if (/\berror\b|\bfail(?:ed|ure)?\b|拒绝|异常|错误|denied|expired|login\s+required/i.test(msg)) {
       throw failure('board_failed', '状态接口报告错误，未发送签到请求');
@@ -563,7 +563,12 @@
   function attendanceResult(r) {
     var j = parseJSON(r);
     if (j.success === true && !Object.prototype.hasOwnProperty.call(j, 'error') && !Object.prototype.hasOwnProperty.call(j, 'errors')) return;
-    if (j.success === false) throw failure('business_failed', '网站拒绝了签到请求，请打开 NodeSeek 查看详细原因，未自动重试');
+    var msg = typeof j.message === 'string' ? j.message.trim() : '';
+    if (j.success === false) {
+      // 200 + success:false 时站点把原因写在 message；「已完成签到」按已签处理，交由复查确认。
+      if (alreadySignedMessage(msg)) throw failure('already_signed', '站点称已完成签到' + (msg ? '：' + msg : ''));
+      throw failure('business_failed', '网站拒绝了签到请求' + (msg ? '：' + msg : '') + '，未自动重试');
+    }
     throw failure('unknown_response', '签到接口返回结构无法确认，未自动重试');
   }
   function loadStates() {
@@ -632,7 +637,7 @@
               signed = true;
               break;
             } catch (e) {
-              var already = e && e.nsCode === 'http_error' && alreadySignedMessage(e.apiMessage);
+              var already = !!(e && ((e.nsCode === 'http_error' && alreadySignedMessage(e.apiMessage)) || e.nsCode === 'already_signed'));
               if (!already && !transientError(e)) throw e;
               postErr = e;
               // 结果未知（5xx/超时）或站点称已签到：先复查今日记录，已签到即算成功；未签到才延时重试。
