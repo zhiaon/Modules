@@ -1,4 +1,4 @@
-/* NodeSeek 鸡腿签到 v2.0.4 — Surge JavaScriptCore.
+/* NodeSeek 鸡腿签到 v2.0.5 — Surge JavaScriptCore.
  * Local multi-account cron + getInfo response capture. No interactive sign-in entry.
  * No redirects, raw response logging or remote notification retries.
  * HTTP 5xx 只做有限重试，且先复查今日记录确认未签到后才重发签到请求。
@@ -637,6 +637,10 @@
               signed = true;
               break;
             } catch (e) {
+              // 站点回 USER NOT FOUND 说明登录态已失效（getInfo / unread-count 同样 500），重试无意义。
+              if (e && e.nsCode === 'http_error' && /USER NOT FOUND/i.test(e.apiMessage || '')) {
+                throw failure('unauthorized', '登录态失效（站点返回 USER NOT FOUND），请重新登录并访问设置页抓取 Cookie');
+              }
               var already = !!(e && ((e.nsCode === 'http_error' && alreadySignedMessage(e.apiMessage)) || e.nsCode === 'already_signed'));
               if (!already && !transientError(e)) throw e;
               postErr = e;
