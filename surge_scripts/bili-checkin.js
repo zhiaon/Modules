@@ -433,8 +433,8 @@ var BILI_APP = (function () {
   function apiShare(cookie, aid, cb) {
     var csrf = csrfOf(cookie);
     if (!csrf) return cb('Cookie 缺少 bili_jct，无法执行分享任务');
-    var body = 'aid=' + aid + '&eab_x=2&ramval=0&source=pc_client_normal&ga=1&csrf=' +
-               encodeURIComponent(csrf);
+    var body = 'aid=' + aid + '&eab_x=1&ramval=' + (3 + Math.floor(Math.random() * 18)) +
+               '&source=web_normal&ga=1&csrf=' + encodeURIComponent(csrf);
     breq({
       method: 'post',
       url: API.main + '/x/web-interface/share/add',
@@ -446,6 +446,10 @@ var BILI_APP = (function () {
       if (err) return cb('网络错误：' + err);
       var j = r.json;
       if (j && j.code === 0) return cb(null, { ok: true, text: '分享成功' });
+      /* -403 账号异常 = B站对该账号的分享接口风控标记，换个视频/参数也一样，只请求一次不重试 */
+      if (j && j.code === -403) {
+        return cb(null, { ok: false, rejected: true, text: esc(j.message) || '账号异常', code: -403 });
+      }
       cb(null, { ok: false, text: (j && esc(j.message)) || '分享失败', code: j ? j.code : -1 });
     });
   }
@@ -613,8 +617,14 @@ var BILI_APP = (function () {
         apiPopular(x.cookie, function (err, v) {
           if (err) { x.tasks.push('分享任务：跳过（' + err + '）'); return next(); }
           apiShare(x.cookie, v.aid, function (err2, res) {
-            x.tasks.push('分享任务：' + (err2 ? '失败（' + err2 + '）' : (res.ok ? '成功' : '失败（' + res.text + '）')));
-            if (!res || !res.ok) x.failed = true;
+            if (err2) { x.tasks.push('分享任务：失败（' + err2 + '）'); x.failed = true; return next(); }
+            if (res.ok) { x.tasks.push('分享任务：成功'); return next(); }
+            if (res.rejected) {
+              x.tasks.push('分享任务：被B站风控拦截（-403 ' + res.text + '），今日跳过；在哔哩哔哩 App 内手动分享一次即可补上');
+              return next();
+            }
+            x.tasks.push('分享任务：失败（' + res.text + '）');
+            x.failed = true;
             next();
           });
         });
