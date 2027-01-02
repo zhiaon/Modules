@@ -91,10 +91,11 @@ var BILI_APP = (function () {
     tip: 'bili_tip_v1',
     busy: 'bili_busy_v1',
     seen: 'bili_seen_v1',
+    act: 'bili_act_v1',
     hist: 'bili_hist_v1'
   };
   var QR_TTL = 120;      // 本地缓存二维码的有效秒数（官方约 180 秒）
-  var RETIP_INTERVAL = 20;// 每次打开 B站 都弹码；同一批打开产生的连续流量在 20 秒内只弹一次，避免刷屏
+  var REOPEN_GAP = 3;    // 一次打开产生的连续请求会集中在 1～2 秒内：间隔小于该秒数算同一次打开（只弹一次），超过算重新打开（再弹）
   var HOT_TIMEOUT = 6;   // 规则脚本在连接热路径上，用的短请求超时（秒）
   var CK_DAYS = 28;      // 登录态预计有效天数（仅用于面板提示）
 
@@ -851,11 +852,18 @@ var BILI_APP = (function () {
     markSeen('seen');
     /* 开关关闭：完全不自动弹码、不轮询，也不发任何通知（保持静默） */
     if (!c.autoQr) return ruleDone();
-    /* 开关开启：每次打开 B站 都弹码，不区分是否已保存登录态 */
+    /* 已有有效登录态（且未被标记为失效）时不再弹码打扰；填了手动 Cookie 或手动参数里带 Cookie 也跳过（同 BOBO 版「优化1」） */
+    var saved = loadCk();
+    if (c.cookie || (saved && saved.cookie && !saved.invalid)) return ruleDone();
+    /* 未登录或登录失效：每次打开 B站 都弹码。
+       一次打开会连续产生多条请求，按 REOPEN_GAP 去重：同一批只弹一次，隔开一段时间再打开则重新弹。 */
+    var prevAct = num((jget(K.act) || {}).at, 0);
+    jset(K.act, { at: t });
+    var newOpen = (t - prevAct) >= REOPEN_GAP;
     var st = qrState();
     var fresh = st && st.key && st.png && (t - num(st.ts, 0)) < QR_TTL;
     if (fresh) {
-      if (t - lastTip() >= RETIP_INTERVAL) postQrNotify(st.png);
+      if (newOpen) postQrNotify(st.png);
       if (t - num(st.poll, 0) < 3) return ruleDone();
       st.poll = t;
       qrSave(st);
