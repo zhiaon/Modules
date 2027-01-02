@@ -852,10 +852,7 @@ var BILI_APP = (function () {
     markSeen('seen');
     /* 开关关闭：完全不自动弹码、不轮询，也不发任何通知（保持静默） */
     if (!c.autoQr) return ruleDone();
-    /* 已有有效登录态（且未被标记为失效）时不再弹码打扰；填了手动 Cookie 或手动参数里带 Cookie 也跳过（同 BOBO 版「优化1」） */
-    var saved = loadCk();
-    if (c.cookie || (saved && saved.cookie && !saved.invalid)) return ruleDone();
-    /* 未登录或登录失效：每次打开 B站 都弹码。
+    /* 只要开关开启，每次打开 B站 都弹码（不区分是否已登录）；关闭则不弹。
        一次打开会连续产生多条请求，按 REOPEN_GAP 去重：同一批只弹一次，隔开一段时间再打开则重新弹。 */
     var prevAct = num((jget(K.act) || {}).at, 0);
     jset(K.act, { at: t });
